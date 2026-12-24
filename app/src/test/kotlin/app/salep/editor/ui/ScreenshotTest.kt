@@ -7,6 +7,8 @@ import android.view.Surface
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performTextInput
 import app.salep.editor.core.Asset
 import app.salep.editor.core.Command
 import app.salep.editor.core.EditorSession
@@ -54,9 +56,10 @@ class ScreenshotTest {
         override suspend fun nameOf(uri: Uri) = uri.toString()
     }
 
-    private fun shoot(name: String, act: () -> Unit = {}, content: @Composable () -> Unit) {
+    private fun shoot(name: String, act: () -> Unit = {}, type: String = "", content: @Composable () -> Unit) {
         compose.setContent { SalepTheme(content) }
         compose.runOnIdle(act)
+        if (type.isNotEmpty()) compose.onNodeWithTag("time field").performTextInput(type)
         compose.waitForIdle()
         val file = File("build/screens/$name.png").apply { parentFile!!.mkdirs() }
         val image = compose.runOnIdle {
@@ -115,6 +118,12 @@ class ScreenshotTest {
             repeat(6) { vm.timeline.zoom(1.7f) }
             vm.select(vm.state.value.tracks[1].clips[1].id)
         }) { EditorScreen(vm, {}, {}) }
+    }
+
+    @Test
+    fun editorTyping() {
+        val vm = editor()
+        shoot("editor-typing", act = { vm.seek(120); vm.typeTime() }, type = "912") { EditorScreen(vm, {}, {}) }
     }
 
     @Test

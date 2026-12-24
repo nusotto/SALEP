@@ -4,7 +4,7 @@ Android için kare hassasiyetinde, çok kanallı bir video düzenleyici. Zaman �
 
 - Tuvalin boyutunu, en-boy oranını ve sabit kare hızını (23,976'dan 60'a) proje başında seçersin.
 - Video, görsel, metin ve ses için istediğin kadar kanal ekler, sürükleyerek sıralar, gizler, kilitler, sessize alırsın.
-- Cetvele dokunarak o ana gider, bütün videoyu gösteren şeritle uzağa atlar, düğmelerle kare kare ilerlersin. Çizgi, yakınındaki kesimlere tutunur.
+- Cetvele dokunarak o ana gider, bütün videoyu gösteren şeritle uzağa atlar, düğmelerle kare kare ilerler ya da süreye dokunup gideceğin zamanı yazarsın. Çizgi, yakınındaki kesimlere tutunur.
 - Klipleri kaydırır, uyumlu kanallar arasında taşır, böler, iki ucundan kırparsın.
 - "Hizala" açıkken her şey karelere oturur. Kapalıyken görüntü yine karelerde kalır, ses serbest kalır. Tek bir ses kanalını kare aralarına da açabilirsin.
 - Sonucu H.264 ve AAC içeren bir MP4 olarak Movies/SALEP klasörüne kaydeder.

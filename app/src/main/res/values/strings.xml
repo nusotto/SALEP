@@ -28,6 +28,8 @@
     <string name="play">Play</string>
     <string name="pause">Pause</string>
     <string name="overview">Whole film</string>
+    <string name="go_to_time">Go to a time</string>
+    <string name="time_to_go_to">Time to go to</string>
     <string name="playhead_back">Move the playhead one frame back</string>
     <string name="playhead_forward">Move the playhead one frame forward</string>
     <string name="undo">Undo</string>
