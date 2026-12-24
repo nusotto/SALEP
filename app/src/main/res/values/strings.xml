@@ -135,6 +135,7 @@
     <string name="transitions_edge">Push and wipe</string>
     <string name="transitions_shape">Shapes</string>
     <string name="transitions_motion">Motion</string>
+    <string name="transitions_things">3D</string>
     <string name="transitions_funny">Funny</string>
     <string name="transition_crossfade">Crossfade</string>
     <string name="transition_fade_black">Through black</string>
@@ -160,6 +161,14 @@
     <string name="transition_jelly">Jelly</string>
     <string name="transition_melt">Melt</string>
     <string name="transition_blink">Blink</string>
+    <string name="transition_tumble">Tumble</string>
+    <string name="transition_fling">Fling</string>
+    <string name="transition_leaf">Falling leaf</string>
+    <string name="transition_twirl">Spinning top</string>
+    <string name="transition_nail">Loose nail</string>
+    <string name="transition_page">Page turn</string>
+    <string name="transition_fold">Fold up</string>
+    <string name="transition_shatter">Shatter</string>
 
     <string name="missing_file">File not found</string>
     <string name="error_locked">This track is locked. Unlock it to edit its clips.</string>

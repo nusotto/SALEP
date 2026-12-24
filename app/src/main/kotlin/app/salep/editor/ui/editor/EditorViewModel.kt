@@ -266,13 +266,16 @@ class EditorViewModel(
 
     /** Puts a transition on the open cut, or takes it away, and shows what that looks like. */
     fun setTransition(kind: TransitionKind?) {
-        val now = view.clip(editedCut)?.cut?.transition
+        val cut = view.clip(editedCut)?.cut
+        val now = cut?.transition
         if (kind != now?.kind) {
-            val len = now?.len ?: view.rate.sampleToFrame(USUAL_TRANSITION)
-            run(Command.SetTransition(editedCut, kind?.let { Transition(it, len) }))
+            val chosen = now?.len?.takeIf { it != usualLength(now.kind).coerceAtMost(cut.longest) }
+            run(Command.SetTransition(editedCut, kind?.let { Transition(it, chosen ?: usualLength(it)) }))
         }
         playTransition()
     }
+
+    private fun usualLength(kind: TransitionKind) = view.rate.sampleToFrame(if (kind in Things) SAMPLE_RATE else SAMPLE_RATE / 2)
 
     /** Changes how many frames the transition lasts, all in one step until [finishStretching]. */
     fun stretchTransition(len: Long) {
@@ -446,6 +449,5 @@ class EditorViewModel(
         private const val SAVE_DELAY_MS = 500L
 
         /** How long a new transition lasts, in samples. */
-        private const val USUAL_TRANSITION = SAMPLE_RATE / 2
     }
 }

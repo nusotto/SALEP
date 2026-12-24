@@ -6,6 +6,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.lerp
@@ -85,6 +86,67 @@ internal fun DrawScope.transition(kind: TransitionKind?, old: Color, new: Color)
                 new,
             )
             drawCircle(Color.Black, h * 0.14f)
+        }
+        Tumble, Fling, Leaf, Twirl, Nail, Page, Fold, Shatter -> thing(kind, old, new)
+    }
+}
+
+/** The old picture as a thing in front of the new one. */
+private fun DrawScope.thing(kind: TransitionKind, old: Color, new: Color) {
+    val (w, h) = size
+    val paper = lerp(new, Color.White, 0.6f)
+    val thin = h * 0.05f
+    fun shape(color: Color, vararg at: Float) = drawPath(
+        Path().apply {
+            for (i in at.indices step 2) if (i == 0) moveTo(w * at[0], h * at[1]) else lineTo(w * at[i], h * at[i + 1])
+            close()
+        },
+        color,
+    )
+    fun line(color: Color, x: Float, y: Float, toX: Float, toY: Float) =
+        drawLine(color, Offset(w * x, h * y), Offset(w * toX, h * toY), thin)
+    drawRect(new)
+    when (kind) {
+        Tumble -> {
+            shape(old, 0.24f, 0.36f, 0.78f, 0.3f, 0.92f, 0.86f, 0.08f, 0.8f)
+            shape(old, 0.34f, 0.2f, 0.7f, 0.15f, 0.7f, 0.2f, 0.34f, 0.25f)
+        }
+        Fling -> {
+            shape(old, 0.5f, 0.32f, 0.82f, 0.12f, 0.96f, 0.5f, 0.6f, 0.76f)
+            for (i in 0..2) line(old, 0.1f + 0.05f * i, 0.5f + 0.16f * i, 0.4f + 0.04f * i, 0.36f + 0.18f * i)
+        }
+        Leaf -> {
+            shape(old, 0.4f, 0.5f, 0.78f, 0.62f, 0.68f, 0.94f, 0.3f, 0.82f)
+            drawPath(
+                Path().apply {
+                    moveTo(w * 0.3f, h * 0.08f)
+                    cubicTo(w * 0.95f, h * 0.1f, w * 0.85f, h * 0.34f, w * 0.5f, h * 0.36f)
+                },
+                old, style = Stroke(thin),
+            )
+        }
+        Twirl -> {
+            shape(old, 0.38f, 0.3f, 0.58f, 0.14f, 0.58f, 0.86f, 0.38f, 0.7f)
+            drawArc(old, 20f, 140f, false, Offset(w * 0.2f, h * 0.36f), Size(w * 0.58f, h * 0.36f), style = Stroke(thin))
+        }
+        Nail -> {
+            shape(old, 0.24f, 0.1f, 0.8f, 0.52f, 0.62f, 1.1f, 0.06f, 0.68f)
+            drawCircle(paper, h * 0.06f, Offset(w * 0.27f, h * 0.24f))
+        }
+        Page -> {
+            shape(old, 0f, 0f, 1f, 0f, 1f, 0.18f, 0.5f, 1f, 0f, 1f)
+            shape(paper, 1f, 0.18f, 0.5f, 1f, 0.42f, 0.42f)
+        }
+        Fold -> {
+            shape(old, 0.12f, 0.1f, 0.5f, 0.1f, 0.5f, 0.9f, 0.12f, 0.9f)
+            shape(paper, 0.5f, 0.1f, 0.8f, 0f, 0.8f, 1f, 0.5f, 0.9f)
+        }
+        else -> {
+            shape(old, 0f, 0f, 0.36f, 0f, 0.48f, 0.4f, 0f, 0.56f)
+            shape(old, 0.42f, 0f, 1f, 0f, 1f, 0.22f, 0.54f, 0.38f)
+            shape(old, 0f, 0.64f, 0.46f, 0.5f, 0.36f, 1f, 0f, 1f)
+            shape(old, 0.56f, 0.54f, 0.78f, 0.66f, 0.7f, 1.0f, 0.48f, 0.94f)
+            shape(old, 0.66f, 0.46f, 1f, 0.36f, 1f, 0.8f, 0.88f, 0.76f)
         }
     }
 }

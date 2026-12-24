@@ -113,6 +113,36 @@ class TransitionScreenTest {
     }
 
     @Test
+    fun `things get a whole second to go`() {
+        val (_, clip) = row(2)
+        show()
+        compose.runOnIdle { vm.editCut(clip) }
+        compose.onNodeWithText("Üç boyutlu").performScrollTo().assertIsDisplayed()
+        for (name in listOf("Takla", "Fırlatma", "Yaprak", "Topaç", "Çivi", "Sayfa çevirme", "Katlama", "Kırılma")) {
+            said(name).performScrollTo().performClick().assertIsSelected()
+            assertEquals(name, 30L, played(clip)!!.len)
+        }
+        said("Daire").performScrollTo().performClick()
+        assertEquals("back to the usual length", 15L, played(clip)!!.len)
+        compose.runOnIdle { vm.stretchTransition(20) }
+        said("Takla").performScrollTo().performClick()
+        assertEquals("a length that was chosen stays", 20L, played(clip)!!.len)
+    }
+
+    @Test
+    fun `clips too short for the usual length do not make it a chosen one`() {
+        val (short, clip) = row(2)
+        session.apply(Command.TrimStart(short, at(50)))
+        show()
+        vm.editCut(clip)
+        vm.setTransition(TransitionKind.Tumble)
+        assertEquals(10L, played(clip)!!.len)
+        vm.setTransition(TransitionKind.Circle)
+        session.apply(Command.TrimStart(short, at(0)))
+        assertEquals(15L, played(clip)!!.len)
+    }
+
+    @Test
     fun `playing stops shortly after the transition`() {
         val (_, clip) = row(2)
         session.apply(Command.SetTransition(clip, Transition(TransitionKind.Blur, 10)))

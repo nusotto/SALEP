@@ -111,6 +111,14 @@ enum class TransitionKind {
     @SerialName("jelly") Jelly,
     @SerialName("melt") Melt,
     @SerialName("blink") Blink,
+    @SerialName("tumble") Tumble,
+    @SerialName("fling") Fling,
+    @SerialName("leaf") Leaf,
+    @SerialName("twirl") Twirl,
+    @SerialName("nail") Nail,
+    @SerialName("page") Page,
+    @SerialName("fold") Fold,
+    @SerialName("shatter") Shatter,
 }
 
 /** What to ask for: [len] is in frames. */

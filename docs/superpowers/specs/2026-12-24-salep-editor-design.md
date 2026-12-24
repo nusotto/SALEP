@@ -17,7 +17,7 @@ kayan noktalı saniye yoktur.
   kırpma, metin stili ve süresi.
 - Quantize to Frames ayarı; ses için alt-kare hassasiyeti.
 - Donanım hızlandırmalı önizleme ve aynı çizim motoruyla MP4 (H.264 + AAC) çıktısı.
-- Klipler arası 24 hazır geçiş.
+- Klipler arası 32 hazır geçiş.
 - Geri al/yinele, otomatik kayıt, Türkçe ve İngilizce arayüz.
 
 ## Hedef dışı

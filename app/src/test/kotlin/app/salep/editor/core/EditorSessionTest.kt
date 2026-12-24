@@ -38,7 +38,7 @@ class EditorSessionTest {
         val right = s.apply(Command.Split(clip, s.rate.frameToSample(20)))!!
         fun cut() = s.state.value.clip(right)!!.cut!!
         assertEquals(CutView(longest = 20), cut())
-        assertEquals(24, TransitionKind.entries.size)
+        assertEquals(32, TransitionKind.entries.size)
         for (kind in TransitionKind.entries) {
             s.apply(Command.SetTransition(right, Transition(kind, 10)))
             assertEquals(PlayedTransition(kind, 10, 15 * 1600L, 25 * 1600L), cut().transition)

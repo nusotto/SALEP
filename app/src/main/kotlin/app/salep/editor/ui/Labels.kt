@@ -66,4 +66,12 @@ val TransitionKind.label: Int
         TransitionKind.Jelly -> R.string.transition_jelly
         TransitionKind.Melt -> R.string.transition_melt
         TransitionKind.Blink -> R.string.transition_blink
+        TransitionKind.Tumble -> R.string.transition_tumble
+        TransitionKind.Fling -> R.string.transition_fling
+        TransitionKind.Leaf -> R.string.transition_leaf
+        TransitionKind.Twirl -> R.string.transition_twirl
+        TransitionKind.Nail -> R.string.transition_nail
+        TransitionKind.Page -> R.string.transition_page
+        TransitionKind.Fold -> R.string.transition_fold
+        TransitionKind.Shatter -> R.string.transition_shatter
     }

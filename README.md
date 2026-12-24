@@ -6,7 +6,7 @@ Android için kare hassasiyetinde, çok kanallı bir video düzenleyici. Zaman �
 - Video, görsel, metin ve ses için istediğin kadar kanal ekler, sürükleyerek sıralar, gizler, kilitler, sessize alırsın.
 - Cetvele dokunarak o ana gider, bütün videoyu gösteren şeritle uzağa atlar, düğmelerle kare kare ilerler ya da süreye dokunup gideceğin zamanı yazarsın. Çizgi, yakınındaki kesimlere tutunur.
 - Klipleri kaydırır, uyumlu kanallar arasında taşır, böler, iki ucundan kırparsın.
-- Yan yana iki klibin arasındaki düğmeden 24 hazır geçişten birini seçersin: yumuşak, itme ve silme, şekiller, hareketli ve komik. Süresini ayarlar, istersen kanaldaki bütün kesimlere uygularsın. Videonun süresi değişmez.
+- Yan yana iki klibin arasındaki düğmeden 32 hazır geçişten birini seçersin: yumuşak, itme ve silme, şekiller, hareketli, üç boyutlu ve komik. Üç boyutlularda eski görüntü takla atar, fırlar, sayfa gibi çevrilir ya da cam gibi kırılır; yenisi arkasından çıkar. Süresini ayarlar, istersen kanaldaki bütün kesimlere uygularsın. Videonun süresi değişmez.
 - "Hizala" açıkken her şey karelere oturur. Kapalıyken görüntü yine karelerde kalır, ses serbest kalır. Tek bir ses kanalını kare aralarına da açabilirsin.
 - Sonucu H.264 ve AAC içeren bir MP4 olarak Movies/SALEP klasörüne kaydeder.
 

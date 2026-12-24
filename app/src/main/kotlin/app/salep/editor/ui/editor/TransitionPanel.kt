@@ -50,11 +50,15 @@ import app.salep.editor.ui.theme.Palette
 import app.salep.editor.ui.theme.Timecode
 import kotlin.math.roundToLong
 
+/** The old picture leaves as a thing of its own, which takes some time to see. */
+internal val Things = listOf(Tumble, Fling, Leaf, Twirl, Nail, Page, Fold, Shatter)
+
 private val groups = listOf(
     R.string.transitions_soft to listOf(Crossfade, FadeBlack, FadeWhite, Blur),
     R.string.transitions_edge to listOf(PushLeft, PushRight, PushUp, PushDown, WipeLeft, WipeRight, WipeUp, WipeDown),
     R.string.transitions_shape to listOf(Circle, Clock, Door, Blinds),
     R.string.transitions_motion to listOf(Zoom, Spin, Pixelate, Dissolve),
+    R.string.transitions_things to Things,
     R.string.transitions_funny to listOf(Bounce, Jelly, Melt, Blink),
 )
 
