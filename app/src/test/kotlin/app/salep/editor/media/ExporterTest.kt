@@ -23,7 +23,7 @@ class ExporterTest {
         }
         val project = EditorSession.create("p", 640, 360, FrameRate(30, 1))
         Exporter.start(refusing, project.state.value, project.save())
-        assertEquals(ExportState.Failed(R.string.export_failed), Exporter.state.value)
+        assertEquals(ExportState.Failed(R.string.export_stopped), Exporter.state.value)
         Exporter.dismiss()
         assertEquals(ExportState.Idle, Exporter.state.value)
     }

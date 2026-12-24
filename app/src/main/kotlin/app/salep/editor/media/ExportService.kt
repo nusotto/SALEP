@@ -33,7 +33,14 @@ class ExportService : Service() {
         } else {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         }
-        startForeground(NOTIFICATION, notification(0, 0), type)
+        try {
+            startForeground(NOTIFICATION, notification(0, 0), type)
+        } catch (e: IllegalStateException) {
+            // The app has left the screen, or the time for today is used up.
+            Exporter.refuse(e)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         thread(name = "export") {
             val awake = getSystemService(PowerManager::class.java)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "salep:export").apply { acquire(LONGEST_MS) }
@@ -57,7 +64,7 @@ class ExportService : Service() {
 
     /** The system allows this kind of work for a few hours a day. */
     override fun onTimeout(startId: Int, fgsType: Int) {
-        Exporter.cancel()
+        Exporter.interrupt()
         stopSelf()
     }
 

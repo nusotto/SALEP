@@ -25,6 +25,12 @@ import org.junit.Assert.assertTrue
 
 val context: Context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
+/** Runs a command as `adb shell` would. */
+fun shell(command: String): String {
+    val out = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
+    return ParcelFileDescriptor.AutoCloseInputStream(out).use { it.readBytes().decodeToString() }
+}
+
 /** Copies a test file to where the app can open it. */
 fun file(name: String): Uri {
     val copy = File(context.cacheDir, name)

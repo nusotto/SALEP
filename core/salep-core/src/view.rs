@@ -4,6 +4,7 @@ use serde::Serialize;
 
 use crate::history::Editor;
 use crate::model::{Asset, Content, Kind, Placement, TextStyle};
+use crate::plan::segments;
 use crate::time::FrameRate;
 
 #[derive(Serialize)]
@@ -17,6 +18,8 @@ struct View<'a> {
     can_undo: bool,
     can_redo: bool,
     duration_frames: i64,
+    /// Whether there is anything to hear.
+    has_sound: bool,
     assets: &'a [Asset],
     tracks: Vec<TrackView<'a>>,
 }
@@ -86,6 +89,7 @@ pub fn view(editor: &Editor) -> String {
         can_undo: editor.can_undo(),
         can_redo: editor.can_redo(),
         duration_frames: p.duration_frames(),
+        has_sound: !segments(p).is_empty(),
         assets: &p.assets,
         tracks: tracks.collect(),
     };
@@ -117,6 +121,28 @@ mod tests {
         assert_eq!(c["endSample"], ntsc().frame_to_sample(5 + 59));
         assert_eq!(c["asset"], asset);
         assert_eq!(v["tracks"][1]["clips"][0]["style"]["text"], "a");
+    }
+
+    #[test]
+    fn a_film_without_sound_says_so() {
+        let mut e = Editor::new(project(fps(30)));
+        let run = |e: &mut Editor, c| e.apply(c, false).unwrap().unwrap();
+        let has_sound = |e: &Editor| {
+            serde_json::from_str::<serde_json::Value>(&view(e)).unwrap()["hasSound"].as_bool().unwrap()
+        };
+        run(&mut e, InsertText { style: style("a"), track: None, at: 0 });
+        let mute = Asset { kind: Kind::Video, duration_us: 1_000_000, ..Asset::default() };
+        let mute = run(&mut e, AddAsset { asset: mute });
+        run(&mut e, InsertMedia { asset: mute, track: None, at: 0 });
+        assert!(!has_sound(&e));
+        let song = Asset { kind: Kind::Audio, duration_us: 1_000_000, ..Asset::default() };
+        let song = run(&mut e, AddAsset { asset: song });
+        assert!(!has_sound(&e), "a file that no clip uses is not heard");
+        let clip = run(&mut e, InsertMedia { asset: song, track: None, at: 0 });
+        assert!(has_sound(&e));
+        let track = e.project().track_of(clip);
+        e.apply(SetTrack { track, flag: crate::edit::TrackFlag::Muted, on: true }, false).unwrap();
+        assert!(!has_sound(&e));
     }
 
     #[test]

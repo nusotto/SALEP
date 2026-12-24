@@ -60,8 +60,10 @@ class EditorScreenTest {
         override fun release() = Unit
     }
 
-    private class Shelf(private val gone: Set<String> = emptySet()) : MediaLibrary {
-        override suspend fun open(uri: Uri): Asset? = null
+    private class Shelf(private val gone: Set<String> = emptySet(), private val full: Boolean = false) : MediaLibrary {
+        override suspend fun open(uri: Uri): Asset? =
+            if (uri.scheme == "content") Asset(kind = Kind.Audio, uri = "$uri", name = "a", durationUs = 1_000_000) else null
+        override suspend fun isFull() = full
         override suspend fun isMissing(asset: Asset) = asset.uri in gone
         override suspend fun nameOf(uri: Uri) = uri.toString()
     }
@@ -299,6 +301,14 @@ class EditorScreenTest {
         show(Shelf(gone = setOf("content://gone")))
         clip(id).assertIsDisplayed()
         compose.onNodeWithText("Dosya bulunamadı", useUnmergedTree = true).assertExists()
+    }
+
+    @Test
+    fun `a new file that pushes out an old one says so`() {
+        show(Shelf(full = true))
+        compose.runOnIdle { vm.addMedia(listOf(Uri.parse("content://media/1"))) }
+        compose.onNodeWithText("512", substring = true).assertIsDisplayed()
+        assertEquals(1, view.tracks.single().clips.size)
     }
 
     @Test

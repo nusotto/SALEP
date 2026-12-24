@@ -3,6 +3,7 @@ package app.salep.editor.data
 import android.util.AtomicFile
 import app.salep.editor.core.FrameRate
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -41,6 +42,13 @@ class ProjectStore(private val directory: File) {
                     ProjectSummary(file.nameWithoutExtension, project.name, canvas.width, canvas.height, canvas.rate, frames)
                 }.getOrNull()
             }
+
+    /** Every project as it is saved. Throws when one cannot be read, rather than leaving it out. */
+    fun readAll(): List<String> {
+        if (!directory.exists()) return emptyList()
+        val files = directory.listFiles { f -> f.extension == EXTENSION } ?: throw IOException("Cannot list $directory")
+        return files.map { read(it.nameWithoutExtension) }
+    }
 
     fun newId(): String = UUID.randomUUID().toString()
 

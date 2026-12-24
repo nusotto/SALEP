@@ -58,5 +58,7 @@ Ayrıntılar: [tasarım](docs/superpowers/specs/2026-12-24-salep-editor-design.m
 ## Bilinen sınırlar
 
 - Dosyalar projeye kopyalanmaz. Asıl dosya silinirse klip "Dosya bulunamadı" der ve çıktı başlamaz.
+- Android, SALEP'in seçtiğin en çok 512 dosyaya erişimini hatırlar. Kullanılmayanlar proje kapanınca ve silinince bırakılır. Sınıra gelince uygulama uyarır.
+- Android, arka planda çıktı almaya günde birkaç saat izin verir. Süre dolunca çıktı durur ve uygulama nedenini söyler.
 - HDR videolar SDR'ye çevrilir. Çevirmeyi desteklemeyen cihazlarda renkler soluk görünebilir.
 - Aynı karede üst üste altıdan fazla video, telefonun kod çözücü sınırına takılabilir.

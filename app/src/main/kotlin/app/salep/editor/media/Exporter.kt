@@ -33,26 +33,37 @@ object Exporter {
 
     private var job: Job? = null
 
-    @Volatile private var cancelled = false
+    /** What to end with instead of a film, once the export is asked to stop. */
+    @Volatile private var ending: ExportState? = null
 
     /** [json] is the saved form of [project], so later edits do not reach the film. */
     fun start(context: Context, project: ProjectView, json: String) {
         if (current.value is ExportState.Running) return
-        cancelled = false
+        ending = null
         job = Job(project, json)
         current.value = ExportState.Running(0, project.durationFrames)
         try {
             context.startForegroundService(Intent(context, ExportService::class.java))
         } catch (e: IllegalStateException) {
             // Refused when the app left the screen at the last moment.
-            Log.w("Salep", "Export did not start", e)
-            job = null
-            current.value = ExportState.Failed(R.string.export_failed)
+            refuse(e)
         }
     }
 
+    /** The system does not let the export begin. */
+    internal fun refuse(e: IllegalStateException) {
+        Log.w("Salep", "Export did not start", e)
+        job = null
+        current.value = ExportState.Failed(R.string.export_stopped)
+    }
+
     fun cancel() {
-        cancelled = true
+        ending = ExportState.Idle
+    }
+
+    /** The system does not let the export go on. */
+    internal fun interrupt() {
+        ending = ExportState.Failed(R.string.export_stopped)
     }
 
     /** The result has been seen. */
@@ -95,9 +106,9 @@ object Exporter {
                 val progress = ExportState.Running(done, project.durationFrames)
                 current.value = progress
                 onProgress(progress)
-                !cancelled
+                ending == null
             }
-            if (!finished) return ExportState.Idle
+            if (!finished) return ending ?: ExportState.Idle
             resolver.update(video, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
             return ExportState.Done(video)
         } finally {

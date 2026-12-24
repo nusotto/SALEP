@@ -3,12 +3,17 @@ package app.salep.editor
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.media.MediaMetadataRetriever
+import android.os.Build
+import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import app.salep.editor.core.Command
 import app.salep.editor.core.FrameRate
 import app.salep.editor.core.Kind
 import app.salep.editor.core.Placement
 import app.salep.editor.core.TextStyle
+import app.salep.editor.media.ExportState
+import app.salep.editor.media.Exporter
 import java.io.File
 import java.io.FileNotFoundException
 import org.junit.Assert.assertEquals
@@ -109,4 +114,28 @@ class ExportTest {
 
     private fun assertEquals(what: String, expected: Long, actual: Long, slack: Long) =
         assertTrue("$what: expected $expected, was $actual", actual in expected - slack..expected + slack)
+
+    /** Android ends exports after some hours in the background. Here it does so after seconds. */
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.VANILLA_ICE_CREAM)
+    fun runningOutOfTimeIsExplained() {
+        val limit = "activity_manager media_processing_fgs_timeout_duration"
+        val p = project(320, 180, FrameRate(30, 1))
+        val clip = p.apply(Command.InsertText(TextStyle("Salep"), null, 0))!!
+        p.apply(Command.TrimEnd(clip, p.rate.frameToSample(200_000)))
+        shell("device_config put $limit 5000")
+        try {
+            // The second time there is no time left to begin with.
+            for (attempt in 1..2) {
+                Exporter.start(context, p.state.value, p.save())
+                val end = SystemClock.elapsedRealtime() + 120_000
+                while (Exporter.state.value is ExportState.Running && SystemClock.elapsedRealtime() < end) Thread.sleep(100)
+                assertEquals("attempt $attempt", ExportState.Failed(R.string.export_stopped), Exporter.state.value)
+                Exporter.dismiss()
+            }
+        } finally {
+            Exporter.cancel()
+            shell("device_config delete $limit")
+        }
+    }
 }

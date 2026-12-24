@@ -17,6 +17,9 @@ import app.salep.editor.core.ProjectLoadException
 import app.salep.editor.data.ProjectStore
 import app.salep.editor.data.ProjectSummary
 import app.salep.editor.media.DeviceLibrary
+import app.salep.editor.media.ExportState
+import app.salep.editor.media.Exporter
+import app.salep.editor.media.FileGrants
 import app.salep.editor.media.NativeEngine
 import app.salep.editor.ui.editor.EditorViewModel
 import app.salep.editor.ui.home.NewProject
@@ -29,6 +32,8 @@ import kotlinx.coroutines.withContext
 /** Which screen is open, and the project on it. */
 class AppModel(app: Application, private val saved: SavedStateHandle) : AndroidViewModel(app) {
     private val store = ProjectStore(File(app.filesDir, "projects"))
+
+    private val grants = FileGrants(app.contentResolver)
 
     /** Holds the open editor, so that closing it frees its decoders right away. */
     private val open = ViewModelStore()
@@ -47,6 +52,7 @@ class AppModel(app: Application, private val saved: SavedStateHandle) : AndroidV
         refresh()
         // Back where the person was when the system closed the app.
         saved.get<String>(OPEN)?.let(::edit)
+        releaseFiles()
     }
 
     fun create(new: NewProject) {
@@ -79,12 +85,26 @@ class AppModel(app: Application, private val saved: SavedStateHandle) : AndroidV
 
     /** Lets go of a closed project, once nothing on the screen uses it any more. */
     fun release() {
-        if (editor == null) open.clear()
+        if (editor != null) return
+        open.clear()
+        releaseFiles()
     }
 
     fun delete(project: ProjectSummary) {
         store.delete(project.id)
         refresh()
+        releaseFiles()
+    }
+
+    /** Lets go of files that no project uses any more, to make room for others. */
+    private fun releaseFiles() {
+        viewModelScope.launch {
+            val unused = withContext(Dispatchers.IO) { runCatching { grants.unused(store::readAll) } }
+            // An open project may have files that are not saved yet, and a film may still be made
+            // of a deleted one. There will be another chance.
+            val busy = editor != null || Exporter.state.value is ExportState.Running
+            if (!busy) unused.onSuccess(grants::release)
+        }
     }
 
     private fun show(id: String, session: EditorSession) {

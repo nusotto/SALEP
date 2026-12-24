@@ -49,6 +49,7 @@ class ScreenshotTest {
 
     private object Shelf : MediaLibrary {
         override suspend fun open(uri: Uri): Asset? = null
+        override suspend fun isFull() = false
         override suspend fun isMissing(asset: Asset) = asset.name.startsWith("eski")
         override suspend fun nameOf(uri: Uri) = uri.toString()
     }

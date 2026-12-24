@@ -44,6 +44,7 @@
     <string name="export_too_big">This device cannot make a video of this size. Start a project with a lower resolution.</string>
     <string name="export_missing">Some files are missing. Delete their clips or put the files back, then export again.</string>
     <string name="export_unreadable">The file of a clip could not be read. Delete the clip or add it again, then export once more.</string>
+    <string name="export_stopped">Android did not let the export go on in the background. Keep SALEP open and export again.</string>
     <string name="export_channel">Video export</string>
     <string name="share">Share</string>
     <string name="watch">Watch</string>
@@ -122,5 +123,6 @@
     <string name="error_incompatible">This clip does not fit on that kind of track.</string>
     <string name="error_outside_clip">Move the playhead inside the clip to split it.</string>
     <string name="error_other">That edit is not possible here.</string>
+    <string name="files_full">Android remembers only 512 files for SALEP. Each new one replaces the oldest, whose clips then go missing. Delete projects you no longer need.</string>
     <string name="error_unreadable">%1$s cannot be read. It may be damaged or in a format this device does not support.</string>
 </resources>

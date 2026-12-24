@@ -169,6 +169,8 @@ data class ProjectView(
     val canUndo: Boolean,
     val canRedo: Boolean,
     val durationFrames: Long,
+    /** Whether there is anything to hear. */
+    val hasSound: Boolean,
     val assets: List<Asset>,
     /** Bottom to top: the index is the z-order. */
     val tracks: List<TrackView>,
