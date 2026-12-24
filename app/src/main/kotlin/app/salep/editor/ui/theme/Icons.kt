@@ -33,6 +33,7 @@ object Icons {
     val Unlock = line("M6 11h12v8H6zM8.500 11V8a3.500 3.500 0 0 1 6.800-1.200")
     val Speaker = line("M4 10v4h3.500L12 18V6L7.500 10zM15.500 9a4.200 4.200 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11")
     val Muted = line("M4 10v4h3.500L12 18V6L7.500 10zM16 10l4 4M20 10l-4 4")
+    val Check = line("M5 12.500l4.500 4.500L19 7.500")
     val Handle = line("M8 9h8M8 12h8M8 15h8")
     val Share = line("M12 15V4M8 8l4-4 4 4M5 13v6h14v-6")
     val Wave = line("M4 10v4M8 7v10M12 4v16M16 8v8M20 10v4")

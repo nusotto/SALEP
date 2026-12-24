@@ -3,6 +3,7 @@ package app.salep.editor.ui.theme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
@@ -87,4 +88,4 @@ private val shapes = Shapes(
 
 @Composable
 fun SalepTheme(content: @Composable () -> Unit) =
-    MaterialTheme(colorScheme = scheme, typography = type, shapes = shapes, content = content)
+    MaterialTheme(colorScheme = scheme, typography = type, shapes = shapes) { Surface(content = content) }

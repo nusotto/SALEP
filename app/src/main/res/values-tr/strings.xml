@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="back">Geri</string>
+    <string name="cancel">Vazgeç</string>
+    <string name="delete">Sil</string>
+    <string name="done">Bitti</string>
+
+    <string name="home_title">Projeler</string>
+    <string name="home_empty">Henüz proje yok. Bir tuval seç, boş zaman çizelgesiyle başla.</string>
+    <string name="new_project">Yeni proje</string>
+    <string name="project_name">Proje %1$d</string>
+    <string name="project_details">%1$d × %2$d, %3$s fps, %4$s</string>
+    <string name="delete_project">Sil: %1$s</string>
+    <string name="delete_project_body">Proje bu cihazdan silinir. Videoların, görsellerin ve seslerin olduğu yerde kalır.</string>
+    <string name="open_too_new">Bu proje SALEP\'in daha yeni bir sürümüyle yapılmış. Açmak için uygulamayı güncelle.</string>
+    <string name="open_damaged">Bu proje dosyası bozuk, açılamıyor.</string>
+
+    <string name="name">Ad</string>
+    <string name="aspect">En-boy oranı</string>
+    <string name="resolution">Çözünürlük</string>
+    <string name="frame_rate">Kare hızı</string>
+    <string name="canvas_rate">Saniyede %1$s kare</string>
+    <string name="canvas_too_big">Bir videonun kenarı en çok 4096 piksel olabilir. Daha düşük bir çözünürlük seç.</string>
+    <string name="create_project">Projeyi oluştur</string>
+
+    <string name="play">Oynat</string>
+    <string name="pause">Duraklat</string>
+    <string name="to_start">Başa dön</string>
+    <string name="undo">Geri al</string>
+    <string name="redo">Yinele</string>
+    <string name="quantize">Karelere hizala</string>
+    <string name="quantize_short">Hizala</string>
+    <string name="timeline_empty">Başlamak için video, görsel, ses ya da metin ekle.</string>
+
+    <string name="export">Dışa aktar</string>
+
+    <string name="add_media">Video veya görsel ekle</string>
+    <string name="add_media_short">Video, görsel</string>
+    <string name="add_sound">Ses ekle</string>
+    <string name="add_sound_short">Ses</string>
+    <string name="add_text">Metin ekle</string>
+    <string name="add_text_short">Metin</string>
+    <string name="add_track">Kanal ekle</string>
+    <string name="add_track_short">Kanal</string>
+    <string name="new_text">Metin</string>
+
+    <string name="split">Böl</string>
+    <string name="frame_back">Bir kare geri</string>
+    <string name="frame_back_short">−1 kare</string>
+    <string name="frame_forward">Bir kare ileri</string>
+    <string name="frame_forward_short">+1 kare</string>
+    <string name="ms_back">Bir milisaniye geri</string>
+    <string name="ms_back_short">−1 ms</string>
+    <string name="ms_forward">Bir milisaniye ileri</string>
+    <string name="ms_forward_short">+1 ms</string>
+    <string name="edit_text">Metni düzenle</string>
+    <string name="edit_text_short">Düzenle</string>
+    <string name="delete_clip">Klibi sil</string>
+
+    <string name="kind_video">Video</string>
+    <string name="kind_image">Görsel</string>
+    <string name="kind_text">Metin</string>
+    <string name="kind_audio">Ses</string>
+    <string name="track_video">V%1$d</string>
+    <string name="track_image">G%1$d</string>
+    <string name="track_text">M%1$d</string>
+    <string name="track_audio">S%1$d</string>
+    <string name="clip_description">%1$s, %2$s ile %3$s arası</string>
+    <string name="trim_start">Başından kırp</string>
+    <string name="trim_end">Sonundan kırp</string>
+
+    <string name="track_options">%1$s kanalının seçenekleri</string>
+    <string name="track_move">%1$s kanalını sıralamak için sürükle</string>
+    <string name="track_visible">%1$s kanalını göster</string>
+    <string name="track_locked">%1$s kanalını kilitle</string>
+    <string name="track_muted">%1$s kanalını sessize al</string>
+    <string name="menu_visible">Görünür</string>
+    <string name="menu_locked">Kilitli</string>
+    <string name="menu_muted">Sessiz</string>
+    <string name="menu_subframe">Kare aralarına yerleştir</string>
+    <string name="menu_delete_track">Kanalı sil</string>
+
+    <string name="text">Metin</string>
+    <string name="text_size">Boyut</string>
+    <string name="text_color">Renk</string>
+    <string name="text_box">Metnin arka planı</string>
+    <string name="text_box_none">Arka plan yok</string>
+    <string name="bold">Kalın</string>
+    <string name="italic">İtalik</string>
+    <string name="align_start">Sola hizala</string>
+    <string name="align_center">Ortala</string>
+    <string name="align_end">Sağa hizala</string>
+    <string name="duration">Süre</string>
+    <string name="shorter_second">Bir saniye kısalt</string>
+    <string name="shorter_frame">Bir kare kısalt</string>
+    <string name="longer_frame">Bir kare uzat</string>
+    <string name="longer_second">Bir saniye uzat</string>
+    <string name="color_white">Beyaz</string>
+    <string name="color_black">Siyah</string>
+    <string name="color_yellow">Sarı</string>
+    <string name="color_red">Kırmızı</string>
+    <string name="color_green">Yeşil</string>
+    <string name="color_blue">Mavi</string>
+    <string name="color_shade">Yarı saydam siyah</string>
+
+    <string name="missing_file">Dosya bulunamadı</string>
+    <string name="error_locked">Bu kanal kilitli. Kliplerini düzenlemek için kilidini aç.</string>
+    <string name="error_incompatible">Bu klip o türde bir kanala konamaz.</string>
+    <string name="error_outside_clip">Bölmek için oynatma çizgisini klibin içine getir.</string>
+    <string name="error_other">Bu düzenleme burada yapılamıyor.</string>
+    <string name="error_unreadable">%1$s okunamadı. Dosya bozuk olabilir ya da bu cihaz biçimini desteklemiyor olabilir.</string>
+</resources>
