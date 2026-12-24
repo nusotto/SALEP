@@ -4,6 +4,8 @@ import android.net.Uri
 import android.os.Looper
 import android.view.Surface
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toAndroidRect
+import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
@@ -24,6 +26,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pinch
 import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.unit.roundToIntRect
 import app.salep.editor.core.Asset
 import app.salep.editor.core.ClipView
 import app.salep.editor.core.Command
@@ -481,6 +484,16 @@ class EditorScreenTest {
         compose.onNodeWithTag("overview").performSemanticsAction(SemanticsActions.SetProgress) { it(42f) }
         assertEquals(42L, vm.playhead)
         compose.onNodeWithTag("overview").assert(hasStateDescription("00:01:12"))
+    }
+
+    @Test
+    fun `dragging the overview from its edge is not a swipe back`() {
+        longFilm()
+        show()
+        compose.waitForIdle()
+        val overview = compose.onNodeWithTag("overview").fetchSemanticsNode()
+        val free = (overview.root as ViewRootForTest).view.systemGestureExclusionRects
+        assertEquals(listOf(overview.boundsInRoot.roundToIntRect().toAndroidRect()), free)
     }
 
     @Test
