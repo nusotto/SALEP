@@ -53,10 +53,15 @@ class ExportTest {
         p.put("counter.mp4", 0)
         // The click sits at 0.5 s in this file, so at half a second after frame 30.
         p.put("click.flac", 30)
-        val sound = loudness(p.export())
+        p.put("click.mp3", 60)
+        val film = p.export()
+        val packets = sampleTimes(film, "audio/").map { (it * 48_000 + 500_000) / 1_000_000 }
+        assertEquals("packets follow each other without gaps", packets.indices.map { it * 1024L }, packets)
+        val sound = loudness(film)
         fun onset(near: Long) = sound.first { (us, level) -> us > near - 100_000 && level > 3_000 }.first
         assertEquals("from the video's 44.1 kHz track", 1_000_000, onset(1_000_000), 1_500)
         assertEquals("from the FLAC file", 1_501_000, onset(1_501_000), 1_500)
+        assertEquals("from the MP3 file", 2_502_000, onset(2_502_000), 1_500)
         assertEquals("quiet before", true, sound.none { (us, level) -> us < 990_000 && level > 300 })
     }
 

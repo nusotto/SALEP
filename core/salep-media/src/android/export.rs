@@ -13,7 +13,7 @@ use super::scene::Scene;
 use super::sound::{Score, Sounds};
 use super::sys::{check, BufferInfo, Codec, Format, Output, CODEC_CONFIG, END_OF_STREAM};
 use super::window::Window;
-use crate::quality::AUDIO_BITRATE;
+use crate::quality::{sound_packet_time, AUDIO_BITRATE};
 use crate::{Error, Host, Result};
 
 const AAC_LC: i32 = 2;
@@ -143,7 +143,8 @@ impl SoundTrack {
         let codec = Codec::encoder(&format, None)?;
         codec.start()?;
         let sounds = Sounds::new(host, score);
-        Ok(Self { track: Track::new(codec, 1), sounds, mixer: Mixer::default(), block: Vec::new(), at: 0 })
+        let track = Track { packets: Some(0), ..Track::new(codec, 1) };
+        Ok(Self { track, sounds, mixer: Mixer::default(), block: Vec::new(), at: 0 })
     }
 
     /// Encodes up to timeline sample `to`, and marks the end when that is `end`.
@@ -173,11 +174,14 @@ struct Track {
     codec: Codec,
     slot: usize,
     ended: bool,
+    /// Counts the packets of a sound track. Encoders stamp them by the buffers they came in with,
+    /// which leaves gaps, so their number tells the time instead.
+    packets: Option<i64>,
 }
 
 impl Track {
     fn new(codec: Codec, slot: usize) -> Self {
-        Self { codec, slot, ended: false }
+        Self { codec, slot, ended: false, packets: None }
     }
 
     /// Writes what the encoder has finished. Returns whether there was anything.
@@ -187,9 +191,16 @@ impl Track {
             match self.codec.output(wait_us)? {
                 Output::Later => break,
                 Output::Format => film.describe(self.slot, self.codec.output_format()?)?,
-                Output::Buffer(index, info) => {
+                Output::Buffer(index, mut info) => {
                     // Headers are part of the format already.
-                    if info.size > 0 && info.flags & CODEC_CONFIG == 0 {
+                    let mut wanted = info.size > 0 && info.flags & CODEC_CONFIG == 0;
+                    if let Some(count) = self.packets.as_mut().filter(|_| wanted) {
+                        let time = sound_packet_time(*count);
+                        *count += 1;
+                        wanted = time.is_some();
+                        info.presentationTimeUs = time.unwrap_or(0);
+                    }
+                    if wanted {
                         film.write(self.slot, self.codec.bytes(index, &info)?, &info)?;
                     }
                     self.ended = info.flags & END_OF_STREAM != 0;

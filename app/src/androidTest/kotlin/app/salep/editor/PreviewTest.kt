@@ -11,6 +11,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.salep.editor.core.Command
 import app.salep.editor.core.EditorSession
 import app.salep.editor.core.FrameRate
+import app.salep.editor.core.TextStyle
 import app.salep.editor.media.NativeEngine
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.After
@@ -80,7 +81,22 @@ class PreviewTest {
     }
 
     @Test
-    fun playingKeepsTimeAndStopsAtTheEnd() {
+    fun playingKeepsTime() {
+        // A title costs nothing to decode, so this measures the clock and not the device.
+        val p = project(320, 180, FrameRate(30, 1))
+        p.apply(Command.InsertText(TextStyle("Salep"), null, 0))
+        show(p)
+        main { engine.play() }
+        waitFor("running") { main { engine.frame } > 2 }
+        val (from, since) = main { engine.frame } to SystemClock.elapsedRealtime()
+        waitFor("nearly done") { main { engine.frame } >= 75 }
+        val (to, now) = main { engine.frame } to SystemClock.elapsedRealtime()
+        val seconds = (to - from) / 30.0
+        assertTrue("$seconds s of film took ${now - since} ms", (now - since) / 1000.0 in seconds - 0.25..seconds + 0.25)
+    }
+
+    @Test
+    fun playingPassesACutAndStopsAtTheEnd() {
         val p = project(320, 180, FrameRate(30, 1))
         val clip = p.put("counter.mp4", 0)
         p.apply(Command.Split(clip, p.rate.frameToSample(50)))
@@ -89,11 +105,7 @@ class PreviewTest {
         waitFor("ready") { picture.get()?.number() == 25 }
         main { engine.play() }
         waitFor("running") { main { engine.frame } > 32 }
-        val (from, since) = main { engine.frame } to SystemClock.elapsedRealtime()
         waitFor("past the cut") { main { engine.frame } >= 70 }
-        val (to, now) = main { engine.frame } to SystemClock.elapsedRealtime()
-        val seconds = (to - from) / 30.0
-        assertTrue("$seconds s of film took ${now - since} ms", (now - since) / 1000.0 in seconds - 0.25..seconds + 0.25)
         waitFor("the end") { !main { engine.playing } }
         assertEquals(90L, main { engine.frame })
         waitFor("the last picture stays") { picture.get()?.number() == 74 }

@@ -21,6 +21,8 @@ const MAX_READERS: usize = 12;
 
 struct Reader {
     feed: Feed,
+    /// How much later than it should be, in samples, the file says its sound is.
+    late: i64,
     /// Made from the first output, as only the decoder knows its real rate and channels.
     resampler: Option<Resampler>,
     /// Decoded and not yet used stereo samples.
@@ -37,9 +39,17 @@ impl Reader {
         let format = extractor.select("audio/")?;
         const PCM_16: i32 = 2;
         format.set(c"pcm-encoding", PCM_16);
+        // Encoders begin with some samples of run-up. MP4 files give them times before zero, so
+        // they are passed over like anything else that is too early. MP3 files start counting with
+        // them. The system would cut them out without correcting the times of what is left.
+        let positive = |key| format.int(key).map_or(0, |v| i64::from(v.max(0)));
+        let (run_up, rate) = (positive(c"encoder-delay"), positive(c"sample-rate").max(1));
+        let late = if extractor.time() < 0 { 0 } else { run_up * SAMPLE_RATE / rate };
+        format.set(c"encoder-delay", 0);
+        format.set(c"encoder-padding", 0);
         let codec = Codec::decoder(&format, null_mut())?;
         let feed = Feed::new(extractor, codec);
-        Ok(Self { feed, resampler: None, ready: Vec::new(), used: 0, at: None, ended: false })
+        Ok(Self { feed, late, resampler: None, ready: Vec::new(), used: 0, at: None, ended: false })
     }
 
     /// Fills `out` from source sample `from`; beyond the end of the file there is silence.
@@ -80,7 +90,7 @@ impl Reader {
     }
 
     fn seek(&mut self, to: i64) -> Result<()> {
-        self.feed.seek(to * 1_000_000 / SAMPLE_RATE - RUN_UP_US)?;
+        self.feed.seek((to + self.late) * 1_000_000 / SAMPLE_RATE - RUN_UP_US)?;
         if let Some(resampler) = &mut self.resampler {
             resampler.reset();
         }
@@ -104,7 +114,8 @@ impl Reader {
             return Ok(!self.ready.is_empty());
         };
         if self.at.is_none() {
-            self.at = Some((info.presentationTimeUs * SAMPLE_RATE + 500_000).div_euclid(1_000_000));
+            let time = (info.presentationTimeUs * SAMPLE_RATE + 500_000).div_euclid(1_000_000);
+            self.at = Some(time - self.late);
         }
         let codec = &self.feed.codec;
         let resampler = match &mut self.resampler {

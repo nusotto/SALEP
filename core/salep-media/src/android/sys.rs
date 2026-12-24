@@ -124,6 +124,11 @@ impl Extractor {
         Ok(tracks.swap_remove(index))
     }
 
+    /// The time of the packet that comes next, which may be negative.
+    pub fn time(&self) -> i64 {
+        unsafe { ndk::AMediaExtractor_getSampleTime(self.ptr.as_ptr()) }
+    }
+
     fn seek(&self, us: i64) -> Result<()> {
         let mode = ndk::SeekMode::AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC;
         check("seek", unsafe { ndk::AMediaExtractor_seekTo(self.ptr.as_ptr(), us, mode) })
@@ -322,7 +327,7 @@ impl Feed {
                 self.all_read.set(true);
                 return (0, 0, END_OF_STREAM);
             }
-            let us = ndk::AMediaExtractor_getSampleTime(ptr);
+            let us = self.extractor.time();
             ndk::AMediaExtractor_advance(ptr);
             (size as usize, us, 0)
         }

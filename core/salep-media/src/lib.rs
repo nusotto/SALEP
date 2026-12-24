@@ -5,6 +5,7 @@ use std::os::fd::OwnedFd;
 
 use salep_core::model::TextStyle;
 
+pub mod clock;
 pub mod compositor;
 pub mod egl;
 pub mod quality;

@@ -13,6 +13,7 @@ use salep_core::time::SAMPLE_RATE;
 
 use super::sound::{Score, Sounds};
 use super::sys::log;
+use crate::clock::Clock;
 use crate::ring::Ring;
 
 /// Stereo samples mixed at a time.
@@ -37,8 +38,7 @@ pub struct Speaker {
     stream: *mut ndk::AAudioStream,
     shared: Arc<Shared>,
     mixer: Option<JoinHandle<Sounds>>,
-    from: i64,
-    furthest: i64,
+    clock: Clock,
     since: Instant,
     /// Counts by the system clock, as there is no speaker that would.
     silent: bool,
@@ -69,8 +69,7 @@ impl Speaker {
             stream,
             shared,
             mixer: Some(mixer),
-            from,
-            furthest: from,
+            clock: Clock::new(from),
             since: Instant::now(),
         }
     }
@@ -78,22 +77,14 @@ impl Speaker {
     /// The timeline sample that is being heard now. Never goes back.
     pub fn position(&mut self) -> i64 {
         let elapsed = |since: i128| (since * SAMPLE_RATE as i128 / 1_000_000_000) as i64;
-        let played = if self.silent {
-            elapsed(self.since.elapsed().as_nanos() as i128)
-        } else {
-            let (mut frame, mut at) = (0, 0);
-            let clock = ndk::CLOCK_MONOTONIC as _;
-            let known = unsafe { ndk::AAudioStream_getTimestamp(self.stream, clock, &mut frame, &mut at) };
-            let heard = if known == ndk::AAUDIO_OK {
-                frame + elapsed(i128::from(now_ns() - at))
-            } else {
-                // Too early to tell; the buffer in front of the speaker is still filling.
-                0
-            };
-            heard - self.shared.gaps.load(Ordering::Relaxed)
-        };
-        self.furthest = self.furthest.max(self.from + played);
-        self.furthest
+        if self.silent {
+            return self.clock.advance(Some(elapsed(self.since.elapsed().as_nanos() as i128)), 0);
+        }
+        let (mut frame, mut at) = (0, 0);
+        let clock = ndk::CLOCK_MONOTONIC as _;
+        let known = unsafe { ndk::AAudioStream_getTimestamp(self.stream, clock, &mut frame, &mut at) };
+        let played = (known == ndk::AAUDIO_OK).then(|| frame + elapsed(i128::from(now_ns() - at)));
+        self.clock.advance(played, self.shared.gaps.load(Ordering::Relaxed))
     }
 
     /// Whether the clock has stopped although playing goes on.
@@ -102,7 +93,7 @@ impl Speaker {
     }
 
     pub fn never_ran(&self) -> bool {
-        !self.silent && self.furthest == self.from && self.since.elapsed() > Duration::from_secs(1)
+        !self.silent && self.clock.never_ran(self.since.elapsed())
     }
 
     pub fn set_score(&self, score: Arc<Score>) {
