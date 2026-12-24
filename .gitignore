@@ -1,0 +1,10 @@
+/.superpowers/
+/.gradle/
+/.kotlin/
+/build/
+/app/build/
+/core/target/
+/local.properties
+.idea/
+*.iml
+.DS_Store

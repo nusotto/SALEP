@@ -43,7 +43,7 @@
 **Interfaces — Produces:**
 ```rust
 pub const SAMPLE_RATE: i64 = 48_000;
-pub const PTS_SLACK_US: i64 = 1_000;            // kapsayıcı PTS yuvarlama payı
+pub const PTS_SLACK_US: i64 = 600;              // kapsayıcı PTS yuvarlama payı
 pub struct FrameRate { num: u32, den: u32 }     // new(num, den) -> Option<Self>, indirger
 impl FrameRate {
   pub const PRESETS: [FrameRate; 8];            // 24000/1001 24 25 30000/1001 30 50 60000/1001 60
