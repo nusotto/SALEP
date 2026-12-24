@@ -64,6 +64,7 @@ mod tests {
     use crate::edit::Command::*;
     use crate::model::{Kind, Project};
     use crate::testkit::*;
+    use crate::transition::{Transition, TransitionKind};
 
     fn sample() -> Project {
         let mut p = project(ntsc());
@@ -83,6 +84,28 @@ mod tests {
         assert_eq!(p.assets.len(), 3);
         p.assets.pop();
         assert_eq!(back, p);
+    }
+
+    #[test]
+    fn transitions_are_kept_and_older_files_do_without() {
+        let mut p = sample();
+        assert!(!save(&p).contains("transition"), "a plain cut takes no room in the file");
+        let clip = p.tracks[1].clips[0].id;
+        let right = p.run(Split { clip, at: p.at(50) }).unwrap().unwrap();
+        let old = save(&p);
+        assert_eq!(load(&old).unwrap().clip(right).transition, None);
+        let transition = Some(Transition { kind: TransitionKind::FadeBlack, len: 12 });
+        p.run(SetTransition { clip: right, transition }).unwrap();
+        let text = save(&p);
+        assert!(text.contains(r#""transition":{"kind":"fadeBlack","len":12}"#), "{text}");
+        assert_eq!(load(&text).unwrap().clip(right).transition, transition);
+
+        let damaged = |text: &str| matches!(load(text), Err(LoadError::Damaged(_)));
+        assert!(damaged(&text.replace("\"len\":12}", "\"len\":0}")));
+        assert!(damaged(&text.replace("fadeBlack", "fadeAway")));
+        // A clip that follows on nothing cannot have one.
+        p.tracks[1].clips.remove(0);
+        assert!(damaged(&save(&p)));
     }
 
     #[test]

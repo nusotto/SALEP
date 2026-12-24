@@ -3,9 +3,10 @@
 use serde::Serialize;
 
 use crate::history::Editor;
-use crate::model::{Asset, Content, Kind, Placement, TextStyle};
+use crate::model::{Asset, Content, Kind, Placement, Project, TextStyle, Track};
 use crate::plan::segments;
 use crate::time::FrameRate;
+use crate::transition::{max_len, TransitionKind};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,6 +49,38 @@ struct ClipView<'a> {
     asset: Option<u32>,
     style: Option<&'a TextStyle>,
     placement: Placement,
+    /// The cut to the clip before, where a transition can go.
+    cut: Option<CutView>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CutView {
+    /// How long a transition can last here, in frames.
+    longest: i64,
+    transition: Option<TransitionView>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TransitionView {
+    kind: TransitionKind,
+    len: i64,
+    start_sample: i64,
+    end_sample: i64,
+}
+
+fn cut_view(p: &Project, track: &Track, i: usize) -> Option<CutView> {
+    if track.kind == Kind::Audio || !track.touches(i) {
+        return None;
+    }
+    let transition = track.passage(i).map(|t| TransitionView {
+        kind: t.kind,
+        len: t.end - t.start,
+        start_sample: p.to_sample(track, t.start),
+        end_sample: p.to_sample(track, t.end),
+    });
+    Some(CutView { longest: track.room(i).min(max_len(p.rate())), transition })
 }
 
 pub fn view(editor: &Editor) -> String {
@@ -64,7 +97,8 @@ pub fn view(editor: &Editor) -> String {
         clips: t
             .clips
             .iter()
-            .map(|c| {
+            .enumerate()
+            .map(|(i, c)| {
                 let (asset, style) = match &c.content {
                     Content::Media { asset } => (Some(*asset), None),
                     Content::Text { style } => (None, Some(style)),
@@ -76,6 +110,7 @@ pub fn view(editor: &Editor) -> String {
                     asset,
                     style,
                     placement: c.placement,
+                    cut: cut_view(p, t, i),
                 }
             })
             .collect(),
@@ -102,6 +137,7 @@ mod tests {
     use crate::edit::Command::*;
     use crate::model::Kind;
     use crate::testkit::*;
+    use crate::transition::Transition;
 
     #[test]
     fn view_speaks_samples() {
@@ -121,6 +157,50 @@ mod tests {
         assert_eq!(c["endSample"], ntsc().frame_to_sample(5 + 59));
         assert_eq!(c["asset"], asset);
         assert_eq!(v["tracks"][1]["clips"][0]["style"]["text"], "a");
+    }
+
+    #[test]
+    fn cuts_say_what_can_be_done_with_them() {
+        let mut p = project(ntsc());
+        let v = p.add_asset(Kind::Video, 2_000_000);
+        let t = p.add_track(Kind::Video);
+        let first = p.put(v, t, 0);
+        p.run(TrimEnd { clip: first, at: p.at(20) }).unwrap();
+        let second = p.put(v, t, p.at(20));
+        p.put(v, t, p.at(200));
+        let song = p.add_asset(Kind::Audio, 2_000_000);
+        let music = p.add_track(Kind::Audio);
+        let start = p.put(song, music, 0);
+        p.run(Split { clip: start, at: p.at(9) }).unwrap();
+        let mut e = Editor::new(p);
+        let cuts = |e: &Editor, track: usize| {
+            let v: serde_json::Value = serde_json::from_str(&view(e)).unwrap();
+            let clips = v["tracks"][track]["clips"].as_array().unwrap().clone();
+            clips.iter().map(|c| c["cut"].clone()).collect::<Vec<_>>()
+        };
+        let none = serde_json::Value::Null;
+        assert_eq!(cuts(&e, 0), [none.clone(), none.clone()], "sound has no transitions");
+        assert_eq!(
+            cuts(&e, 1),
+            [none.clone(), serde_json::json!({ "longest": 20, "transition": null }), none]
+        );
+        let transition = Some(Transition { kind: TransitionKind::PushLeft, len: 90 });
+        e.apply(SetTransition { clip: second, transition }, false).unwrap();
+        // It lasts as long as it plays, not as long as it was asked to.
+        let playing = serde_json::json!({
+            "kind": "pushLeft", "len": 20,
+            "startSample": ntsc().frame_to_sample(10), "endSample": ntsc().frame_to_sample(30),
+        });
+        assert_eq!(cuts(&e, 1)[1], serde_json::json!({ "longest": 20, "transition": playing }));
+
+        let mut p = project(fps(30));
+        let i = p.add_asset(Kind::Image, 0);
+        let t = p.add_track(Kind::Image);
+        for at in [0, 90] {
+            let clip = p.put(i, t, p.at(at * 2));
+            p.run(TrimEnd { clip, at: p.at(at * 2 + 180) }).unwrap();
+        }
+        assert_eq!(cuts(&Editor::new(p), 0)[1]["longest"], 90, "three seconds at most");
     }
 
     #[test]

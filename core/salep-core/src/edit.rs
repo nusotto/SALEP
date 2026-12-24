@@ -9,6 +9,7 @@ use crate::composition::Composition;
 use crate::model::{Asset, Clip, Content, Kind, Placement, Project, TextStyle, Track};
 use crate::place::nearest_gap;
 use crate::time::{FrameRate, SAMPLE_RATE};
+use crate::transition::Transition;
 
 /// Nothing on the timeline goes past 24 hours.
 pub const MAX_SAMPLE: i64 = 24 * 3600 * SAMPLE_RATE;
@@ -20,23 +21,82 @@ const NUDGE_SAMPLES: i64 = SAMPLE_RATE / 1000;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Command {
-    UpdateComposition { composition: Composition },
-    SetQuantize { on: bool },
-    AddTrack { kind: Kind },
-    RemoveTrack { track: u32 },
-    MoveTrack { track: u32, to: usize },
-    SetTrack { track: u32, flag: TrackFlag, on: bool },
-    AddAsset { asset: Asset },
-    InsertMedia { asset: u32, track: Option<u32>, at: i64 },
-    InsertText { style: TextStyle, track: Option<u32>, at: i64 },
-    MoveClip { clip: u32, track: u32, at: i64 },
-    TrimStart { clip: u32, at: i64 },
-    TrimEnd { clip: u32, at: i64 },
-    Split { clip: u32, at: i64 },
-    Nudge { clip: u32, by: i64 },
-    DeleteClip { clip: u32 },
-    SetText { clip: u32, style: TextStyle },
-    SetPlacement { clip: u32, placement: Placement },
+    UpdateComposition {
+        composition: Composition,
+    },
+    SetQuantize {
+        on: bool,
+    },
+    AddTrack {
+        kind: Kind,
+    },
+    RemoveTrack {
+        track: u32,
+    },
+    MoveTrack {
+        track: u32,
+        to: usize,
+    },
+    SetTrack {
+        track: u32,
+        flag: TrackFlag,
+        on: bool,
+    },
+    AddAsset {
+        asset: Asset,
+    },
+    InsertMedia {
+        asset: u32,
+        track: Option<u32>,
+        at: i64,
+    },
+    InsertText {
+        style: TextStyle,
+        track: Option<u32>,
+        at: i64,
+    },
+    MoveClip {
+        clip: u32,
+        track: u32,
+        at: i64,
+    },
+    TrimStart {
+        clip: u32,
+        at: i64,
+    },
+    TrimEnd {
+        clip: u32,
+        at: i64,
+    },
+    Split {
+        clip: u32,
+        at: i64,
+    },
+    Nudge {
+        clip: u32,
+        by: i64,
+    },
+    DeleteClip {
+        clip: u32,
+    },
+    SetText {
+        clip: u32,
+        style: TextStyle,
+    },
+    SetPlacement {
+        clip: u32,
+        placement: Placement,
+    },
+    /// How the picture passes over to `clip`; none for a plain cut.
+    SetTransition {
+        clip: u32,
+        transition: Option<Transition>,
+    },
+    /// The same for every cut on a track.
+    SetTransitions {
+        track: u32,
+        transition: Option<Transition>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +139,12 @@ type Result<T> = std::result::Result<T, EditError>;
 
 /// Applies `command`; the result is the id of the track, asset or clip it made or changed.
 pub fn apply(p: &mut Project, command: Command) -> Result<Option<u32>> {
+    let result = change(p, command)?;
+    drop_loose_transitions(p);
+    Ok(result)
+}
+
+fn change(p: &mut Project, command: Command) -> Result<Option<u32>> {
     use Command::*;
     match command {
         UpdateComposition { composition } => {
@@ -192,6 +258,40 @@ pub fn apply(p: &mut Project, command: Command) -> Result<Option<u32>> {
             };
             Ok(Some(clip))
         }
+        SetTransition { clip, transition } => {
+            let (t, c) = open_clip(p, clip)?;
+            if transition.is_some() {
+                if p.tracks[t].kind == Kind::Audio {
+                    return Err(EditError::Incompatible);
+                }
+                if !p.tracks[t].touches(c) {
+                    return Err(EditError::Invalid);
+                }
+            }
+            p.tracks[t].clips[c].transition = transition.map(|new| new.held(p.rate()));
+            Ok(Some(clip))
+        }
+        SetTransitions { track, transition } => {
+            let t = open_track(p, track)?;
+            if p.tracks[t].kind == Kind::Audio {
+                return Err(EditError::Incompatible);
+            }
+            let transition = transition.map(|new| new.held(p.rate()));
+            // Clips without a cut lose theirs again right away.
+            p.tracks[t].clips.iter_mut().for_each(|c| c.transition = transition);
+            Ok(Some(track))
+        }
+    }
+}
+
+/// A transition belongs to a cut, so it goes when the two clips part.
+fn drop_loose_transitions(p: &mut Project) {
+    for track in &mut p.tracks {
+        for i in 0..track.clips.len() {
+            if !track.touches(i) {
+                track.clips[i].transition = None;
+            }
+        }
     }
 }
 
@@ -292,7 +392,8 @@ fn add_track(p: &mut Project, kind: Kind) -> u32 {
 
 fn insert(p: &mut Project, kind: Kind, content: Content, track: Option<u32>, at: i64) -> Result<Option<u32>> {
     let rate = p.rate();
-    let probe = Clip { id: 0, start: 0, len: 1, source_in: 0, content, placement: Placement::default() };
+    let placement = Placement::default();
+    let probe = Clip { id: 0, start: 0, len: 1, source_in: 0, content, placement, transition: None };
     let source = p.source_len(&probe);
     let still = rate.sample_to_frame_round(STILL_SAMPLES);
     let mut clip = Clip { len: source.unwrap_or(still), ..probe };
@@ -348,7 +449,9 @@ fn put(track: &mut Track, clip: Clip) {
 fn relocate(p: &mut Project, id: u32, to: usize, (start, len): (i64, i64)) {
     if let Some((t, c)) = p.find_clip(id) {
         let clip = p.tracks[t].clips.remove(c);
-        put(&mut p.tracks[to], Clip { start, len, ..clip });
+        // Whatever it touches in another place, that is another cut.
+        let transition = clip.transition.filter(|_| (t, clip.start) == (to, start));
+        put(&mut p.tracks[to], Clip { start, len, transition, ..clip });
     }
 }
 
@@ -453,7 +556,7 @@ fn split(p: &mut Project, id: u32, at: i64) -> Result<Option<u32>> {
     }
     let cut = at - clip.start;
     let source_in = if p.source_len(clip).is_some() { clip.source_in + cut } else { 0 };
-    let mut right = Clip { start: at, len: clip.len - cut, source_in, ..clip.clone() };
+    let mut right = Clip { start: at, len: clip.len - cut, source_in, transition: None, ..clip.clone() };
     right.id = new_id(p);
     let id = right.id;
     let clips = &mut p.tracks[t].clips;
@@ -488,6 +591,10 @@ fn update_composition(p: &mut Project, composition: Composition) {
                 source_in = source_in.min(n - len);
             }
             (clip.start, clip.len, clip.source_in) = (start, len, source_in);
+            clip.transition = clip.transition.map(|t| {
+                let len = old.convert_frame(t.len, new);
+                Transition { len, ..t }.held(new)
+            });
             new_end = start + len;
         }
     }
@@ -497,6 +604,7 @@ fn update_composition(p: &mut Project, composition: Composition) {
 mod tests {
     use super::*;
     use crate::testkit::*;
+    use crate::transition::TransitionKind;
     use Command::*;
 
     const SEC: i64 = 1_000_000;
@@ -689,6 +797,8 @@ mod tests {
             SetText { clip: title, style: style("no") },
             SetPlacement { clip: c, placement },
             RemoveTrack { track: t },
+            SetTransition { clip: c, transition: None },
+            SetTransitions { track: t, transition: None },
         ] {
             assert_eq!(p.run(command.clone()), Err(EditError::Locked), "{command:?}");
             assert_eq!(p, before);
@@ -847,6 +957,145 @@ mod tests {
         check(&p);
     }
 
+    /// One second long clips, one after another from the start of a new track.
+    fn row(p: &mut Project, count: i64) -> (u32, Vec<u32>) {
+        let t = p.add_track(Kind::Video);
+        let a = p.add_asset(Kind::Video, SEC);
+        let frames = p.rate().us_to_frames(SEC);
+        (t, (0..count).map(|i| p.put(a, t, p.at(i * frames))).collect())
+    }
+
+    /// Makes a command for a track and its clips.
+    type Change = fn(&Project, u32, &[u32]) -> Command;
+
+    fn wipe(len: i64) -> Option<Transition> {
+        Some(Transition { kind: TransitionKind::WipeLeft, len })
+    }
+
+    #[test]
+    fn a_transition_sits_on_a_cut_and_moves_nothing() {
+        let mut p = project(fps(30));
+        let (_, clips) = row(&mut p, 2);
+        let before = p.clone();
+        p.run(SetTransition { clip: clips[1], transition: wipe(15) }).unwrap();
+        assert_eq!(p.clip(clips[1]).transition, wipe(15));
+        assert_eq!((p.span(clips[0]), p.span(clips[1])), (before.span(clips[0]), before.span(clips[1])));
+        assert_eq!(p.duration_frames(), before.duration_frames());
+        check(&p);
+        p.run(SetTransition { clip: clips[1], transition: None }).unwrap();
+        assert_eq!(p, before);
+    }
+
+    #[test]
+    fn a_transition_needs_two_pictures_that_touch() {
+        let mut p = project(fps(30));
+        let (t, clips) = row(&mut p, 2);
+        let set = |clip| SetTransition { clip, transition: wipe(10) };
+        assert_eq!(p.run(set(clips[0])), Err(EditError::Invalid), "nothing before it");
+        assert_eq!(p.run(set(999)), Err(EditError::NotFound));
+        p.run(MoveClip { clip: clips[1], track: t, at: p.at(31) }).unwrap();
+        assert_eq!(p.run(set(clips[1])), Err(EditError::Invalid), "a gap in between");
+        // There is nothing to take away either, and that is no mistake.
+        p.run(SetTransition { clip: clips[1], transition: None }).unwrap();
+
+        let song = p.add_asset(Kind::Audio, SEC);
+        let music = p.add_track(Kind::Audio);
+        p.put(song, music, 0);
+        let second = p.put(song, music, p.at(30));
+        assert_eq!(p.run(set(second)), Err(EditError::Incompatible));
+        assert_eq!(
+            p.run(SetTransitions { track: music, transition: wipe(10) }),
+            Err(EditError::Incompatible)
+        );
+    }
+
+    #[test]
+    fn a_transition_lasts_from_one_frame_to_three_seconds() {
+        let mut p = project(ntsc());
+        let (_, clips) = row(&mut p, 2);
+        for (asked, kept) in [(i64::MIN, 1), (0, 1), (12, 12), (90, 90), (i64::MAX, 90)] {
+            p.run(SetTransition { clip: clips[1], transition: wipe(asked) }).unwrap();
+            assert_eq!(p.clip(clips[1]).transition, wipe(kept), "asked for {asked}");
+        }
+    }
+
+    #[test]
+    fn every_cut_of_a_track_gets_the_same_transition_at_once() {
+        let mut p = project(fps(30));
+        let (t, clips) = row(&mut p, 5);
+        let (_, others) = row(&mut p, 2);
+        p.run(DeleteClip { clip: clips[2] }).unwrap();
+        let of = |p: &Project, id: u32| p.clip(id).transition;
+        p.run(SetTransitions { track: t, transition: wipe(8) }).unwrap();
+        assert_eq!([0, 1, 3, 4].map(|i| of(&p, clips[i])), [None, wipe(8), None, wipe(8)]);
+        assert_eq!(of(&p, others[1]), None, "another track is left alone");
+        p.run(SetTransitions { track: t, transition: None }).unwrap();
+        assert!(clips.iter().filter(|c| p.find_clip(**c).is_some()).all(|c| of(&p, *c).is_none()));
+    }
+
+    #[test]
+    fn a_transition_goes_when_its_cut_does() {
+        let changes: [Change; 6] = [
+            |_, _, c| DeleteClip { clip: c[0] },
+            |p, _, c| TrimEnd { clip: c[0], at: p.at(20) },
+            |p, _, c| TrimStart { clip: c[1], at: p.at(40) },
+            |p, t, c| MoveClip { clip: c[1], track: t, at: p.at(200) },
+            |p, t, c| MoveClip { clip: c[0], track: t, at: p.at(200) },
+            // Next to another clip now, but that is another cut.
+            |p, t, c| MoveClip { clip: c[1], track: t, at: p.at(90) },
+        ];
+        for (i, change) in changes.into_iter().enumerate() {
+            let mut p = project(fps(30));
+            let (t, clips) = row(&mut p, 3);
+            p.run(SetTransition { clip: clips[1], transition: wipe(10) }).unwrap();
+            p.run(change(&p.clone(), t, &clips)).unwrap();
+            assert!(p.tracks[0].clips.iter().all(|c| c.transition.is_none()), "change {i}: {p:#?}");
+            check(&p);
+        }
+    }
+
+    #[test]
+    fn a_transition_stays_while_its_cut_does() {
+        let changes: [Change; 5] = [
+            |p, t, c| MoveClip { clip: c[1], track: t, at: p.at(30) },
+            |p, _, c| TrimStart { clip: c[0], at: p.at(9) },
+            |p, _, c| TrimEnd { clip: c[1], at: p.at(50) },
+            |p, _, c| Split { clip: c[0], at: p.at(12) },
+            |_, _, c| DeleteClip { clip: c[2] },
+        ];
+        for (i, change) in changes.into_iter().enumerate() {
+            let mut p = project(fps(30));
+            let (t, clips) = row(&mut p, 3);
+            p.run(SetTransition { clip: clips[1], transition: wipe(10) }).unwrap();
+            p.run(change(&p.clone(), t, &clips)).unwrap();
+            assert_eq!(p.clip(clips[1]).transition, wipe(10), "change {i}");
+            check(&p);
+        }
+    }
+
+    #[test]
+    fn a_split_makes_a_plain_cut() {
+        let mut p = project(fps(30));
+        let (_, clips) = row(&mut p, 3);
+        p.run(SetTransition { clip: clips[1], transition: wipe(10) }).unwrap();
+        p.run(SetTransition { clip: clips[2], transition: wipe(6) }).unwrap();
+        let right = p.run(Split { clip: clips[1], at: p.at(45) }).unwrap().unwrap();
+        let kept = [clips[1], right, clips[2]].map(|c| p.clip(c).transition);
+        assert_eq!(kept, [wipe(10), None, wipe(6)]);
+    }
+
+    #[test]
+    fn a_transition_keeps_its_time_at_another_rate() {
+        let mut p = project(fps(60));
+        let (_, clips) = row(&mut p, 3);
+        p.run(SetTransition { clip: clips[1], transition: wipe(30) }).unwrap();
+        p.run(SetTransition { clip: clips[2], transition: wipe(1) }).unwrap();
+        let composition = Composition::new(1920, 1080, FrameRate::new(24, 1).unwrap()).unwrap();
+        p.run(UpdateComposition { composition }).unwrap();
+        assert_eq!([1, 2].map(|i| p.clip(clips[i]).transition), [wipe(12), wipe(1)]);
+        check(&p);
+    }
+
     fn check(p: &Project) {
         assert_eq!(p.validate(), Ok(()), "{p:#?}");
     }
@@ -880,7 +1129,9 @@ mod tests {
                 let track = *tracks.get(roll(tracks.len().max(1) as i64) as usize).unwrap_or(&0);
                 let at = roll(500_000) - 20_000;
                 let asset = media[roll(media.len() as i64) as usize];
-                let command = match roll(16) {
+                let transition = Transition { kind: TransitionKind::ALL[roll(24) as usize], len: roll(100) };
+                let transition = (roll(4) > 0).then_some(transition);
+                let command = match roll(19) {
                     0 | 1 => InsertMedia { asset, track: None, at },
                     2 => InsertMedia { asset, track: Some(track), at },
                     3 => InsertText { style: style("t"), track: None, at },
@@ -891,6 +1142,8 @@ mod tests {
                     12 => Nudge { clip, by: roll(9) - 4 },
                     13 => DeleteClip { clip },
                     14 => SetQuantize { on: roll(2) == 0 },
+                    16 | 17 => SetTransition { clip, transition },
+                    18 => SetTransitions { track, transition },
                     _ => MoveTrack { track, to: roll(5) as usize },
                 };
                 let before = p.clone();

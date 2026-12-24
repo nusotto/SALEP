@@ -12,6 +12,10 @@ pub mod loss;
 pub mod quality;
 pub mod ring;
 pub mod state;
+mod transitions;
+
+#[cfg(test)]
+mod stage;
 
 #[cfg(target_os = "android")]
 mod android;
