@@ -1,0 +1,18 @@
+[package]
+name = "salep-jni"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "salep_jni"
+crate-type = ["cdylib"]
+
+[dependencies]
+jni = "0.21"
+salep-core = { path = "../salep-core" }
+serde_json = "1"
+
+[lints]
+workspace = true

@@ -1,0 +1,143 @@
+package app.salep.editor.core
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+/** Runs against the real Rust core, built for this computer. */
+@RunWith(RobolectricTestRunner::class)
+class EditorSessionTest {
+    private val ntsc = FrameRate(30_000, 1001)
+    private val style = TextStyle(text = "Şekerli salep ☕👋")
+
+    private fun session(rate: FrameRate = FrameRate(30, 1)) = EditorSession.create("Deneme", 1920, 1080, rate)
+
+    private fun video(us: Long = 2_000_000) =
+        Asset(kind = Kind.Video, uri = "content://v", name = "v.mp4", durationUs = us, width = 1920, height = 1080, hasAudio = true)
+
+    @Test
+    fun `new project keeps its canvas`() {
+        val view = session(ntsc).state.value
+        assertEquals("Deneme", view.name)
+        assertEquals(1920 to 1080, view.width to view.height)
+        assertEquals(ntsc, view.rate)
+        assertTrue(view.quantize)
+        assertTrue(view.tracks.isEmpty())
+    }
+
+    @Test
+    fun `every command crosses the bridge`() {
+        val s = session()
+        val asset = s.apply(Command.AddAsset(video()))!!
+        val clip = s.apply(Command.InsertMedia(asset, null, 0))!!
+        val title = s.apply(Command.InsertText(style, null, 0))!!
+        val track = s.state.value.trackOf(clip)!!.id
+        val other = s.apply(Command.AddTrack(Kind.Image))!!
+        s.apply(Command.MoveClip(clip, other, s.rate.frameToSample(5)))
+        assertEquals(other, s.state.value.trackOf(clip)!!.id)
+        s.apply(Command.TrimStart(clip, s.rate.frameToSample(8)))
+        s.apply(Command.TrimEnd(clip, s.rate.frameToSample(40)))
+        assertEquals(8 * 1600L to 40 * 1600L, s.state.value.clip(clip)!!.let { it.startSample to it.endSample })
+        val right = s.apply(Command.Split(clip, s.rate.frameToSample(20)))!!
+        assertEquals(20 * 1600L, s.state.value.clip(right)!!.startSample)
+        s.apply(Command.Nudge(right, 1))
+        s.apply(Command.DeleteClip(right))
+        assertNull(s.state.value.clip(right))
+        s.apply(Command.SetText(title, style.copy(bold = true, align = Align.End)))
+        s.apply(Command.SetPlacement(title, Placement(100, 200, 700)))
+        s.state.value.clip(title)!!.let {
+            assertEquals("Şekerli salep ☕👋", it.style!!.text)
+            assertTrue(it.style!!.bold)
+            assertEquals(Placement(100, 200, 700), it.placement)
+        }
+        s.apply(Command.MoveTrack(track, 2))
+        assertEquals(track, s.state.value.tracks.last().id)
+        s.apply(Command.SetTrack(track, TrackFlag.Muted, true))
+        assertTrue(s.state.value.tracks.last().muted)
+        s.apply(Command.RemoveTrack(track))
+        s.apply(Command.SetQuantize(false))
+        s.apply(Command.UpdateComposition(Composition(1080, 1920, ntsc)))
+        s.state.value.let {
+            assertEquals(2, it.tracks.size)
+            assertFalse(it.quantize)
+            assertEquals(1080, it.width)
+            assertEquals(ntsc, it.rate)
+        }
+    }
+
+    @Test
+    fun `refusals arrive with their reason and change nothing`() {
+        val s = session()
+        val clip = s.apply(Command.InsertText(style, null, 0))!!
+        val track = s.state.value.trackOf(clip)!!.id
+        s.apply(Command.SetTrack(track, TrackFlag.Locked, true))
+        val before = s.state.value
+        val e = assertThrows(EditException::class.java) { s.apply(Command.DeleteClip(clip)) }
+        assertEquals("locked", e.code)
+        assertEquals(before, s.state.value)
+        assertNull(s.resolveMove(clip, track, 0))
+    }
+
+    @Test
+    fun `resolving a drag previews the landing without touching the project`() {
+        val s = session()
+        val clip = s.apply(Command.InsertText(style, null, 0))!!
+        val track = s.state.value.trackOf(clip)!!.id
+        val before = s.state.value
+        assertEquals(1600L * 7, s.resolveMove(clip, track, 1600L * 7 + 500))
+        assertEquals(1600L * 4, s.resolveTrim(clip, false, 1600L * 4 - 3))
+        assertEquals(1600L * 95, s.resolveTrim(clip, true, 1600L * 95 + 3))
+        assertEquals(before, s.state.value)
+    }
+
+    @Test
+    fun `undo and redo follow the state`() {
+        val s = session()
+        s.apply(Command.AddTrack(Kind.Audio))
+        assertTrue(s.state.value.canUndo)
+        s.undo()
+        assertTrue(s.state.value.tracks.isEmpty())
+        assertTrue(s.state.value.canRedo)
+        s.redo()
+        assertEquals(1, s.state.value.tracks.size)
+    }
+
+    @Test
+    fun `saved projects open again`() {
+        val s = session(ntsc)
+        s.apply(Command.InsertText(style, null, 0))
+        val again = EditorSession.load(s.save())
+        assertEquals(s.state.value.tracks, again.state.value.tracks)
+        assertFalse(again.state.value.canUndo)
+    }
+
+    @Test
+    fun `damaged files are refused, not crashed on`() {
+        for (bad in listOf("", "{", "null", """{"version":1}""", """{"version":99,"project":{}}""")) {
+            assertThrows(bad, ProjectLoadException::class.java) { EditorSession.load(bad) }
+        }
+    }
+
+    @Test
+    fun `frame positions come from the core`() {
+        assertEquals(1601L, ntsc.frameToSample(1))
+        for (rate in FrameRate.Presets) {
+            for (f in longArrayOf(0, 1, 29, 1_000_003)) assertEquals(f, rate.sampleToFrame(rate.frameToSample(f)))
+        }
+        assertEquals(1920 to 1080, canvasSize(1080, 16, 9))
+        assertEquals(1080 to 1350, canvasSize(1080, 4, 5))
+    }
+
+    @Test
+    fun `timecode counts frames`() {
+        assertEquals("00:00:00", FrameRate(30, 1).timecode(0))
+        assertEquals("00:04:12", FrameRate(30, 1).timecode(4 * 30 + 12))
+        assertEquals("01:00:00", ntsc.timecode(1800))
+        assertEquals("1:00:00:05", FrameRate(25, 1).timecode(25 * 3600 + 5))
+    }
+}

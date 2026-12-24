@@ -1,0 +1,55 @@
+package app.salep.editor.core
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/** An open project. Holds no editing logic: commands go in, a fresh [ProjectView] comes out. */
+class EditorSession private constructor(internal val handle: Long) : AutoCloseable {
+    private val view = MutableStateFlow(read())
+    val state: StateFlow<ProjectView> = view.asStateFlow()
+
+    val rate: FrameRate get() = view.value.rate
+
+    /**
+     * Applies [command] and returns the id of what it made or changed. With [merge] it joins the
+     * previous undo step.
+     *
+     * @throws EditException when the core refuses; the project is then unchanged.
+     */
+    fun apply(command: Command, merge: Boolean = false): Int? {
+        val id = NativeCore.apply(handle, CoreJson.encodeToString(Command.serializer(), command), merge)
+        view.value = read()
+        return id.takeIf { it >= 0 }?.toInt()
+    }
+
+    fun undo() {
+        if (NativeCore.undo(handle)) view.value = read()
+    }
+
+    fun redo() {
+        if (NativeCore.redo(handle)) view.value = read()
+    }
+
+    /** Where the clip would start if it were dropped at sample [at], or null if it may not be. */
+    fun resolveMove(clip: Int, track: Int, at: Long): Long? =
+        NativeCore.resolveMove(handle, clip, track, at).takeIf { it >= 0 }
+
+    /** Where that edge would end up if it were trimmed to sample [at]. */
+    fun resolveTrim(clip: Int, end: Boolean, at: Long): Long? =
+        NativeCore.resolveTrim(handle, clip, end, at).takeIf { it >= 0 }
+
+    fun save(): String = NativeCore.save(handle)
+
+    override fun close() = NativeCore.destroy(handle)
+
+    private fun read(): ProjectView = CoreJson.decodeFromString(NativeCore.view(handle))
+
+    companion object {
+        fun create(name: String, width: Int, height: Int, rate: FrameRate) =
+            EditorSession(NativeCore.create(name, width, height, rate.num, rate.den))
+
+        /** @throws ProjectLoadException when the file is damaged or from a newer version. */
+        fun load(json: String) = EditorSession(NativeCore.load(json))
+    }
+}
