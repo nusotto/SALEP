@@ -15,6 +15,8 @@ import app.salep.editor.core.EditorSession
 import app.salep.editor.core.FrameRate
 import app.salep.editor.core.Kind
 import app.salep.editor.core.TextStyle
+import app.salep.editor.core.Transition
+import app.salep.editor.core.TransitionKind
 import app.salep.editor.data.ProjectSummary
 import app.salep.editor.media.MediaLibrary
 import app.salep.editor.media.PreviewEngine
@@ -134,6 +136,46 @@ class ScreenshotTest {
             vm.select(vm.state.value.tracks.last().clips[0].id)
             vm.editText()
         }) { EditorScreen(vm, {}, {}) }
+    }
+
+    /** With a transition on the cut that the split makes. */
+    private fun passing(): EditorViewModel = editor().also { vm ->
+        val clip = vm.state.value.tracks.first { it.kind == Kind.Video }.clips[1].id
+        vm.run(Command.SetTransition(clip, Transition(TransitionKind.Door, 45)))
+        vm.editCut(clip)
+    }
+
+    @Test
+    fun editorCuts() {
+        val vm = passing()
+        shoot("editor-cuts", act = { vm.closeCut(); vm.timeline.zoom(0.6f); vm.seek(140) }) { EditorScreen(vm, {}, {}) }
+    }
+
+    @Test
+    fun editorTransition() {
+        val vm = passing()
+        shoot("editor-transition") { EditorScreen(vm, {}, {}) }
+    }
+
+    @Test
+    @Config(qualifiers = "tr-w400dp-h2400dp-xhdpi")
+    fun editorTransitionsAll() {
+        val vm = passing()
+        shoot("editor-transitions-all") { EditorScreen(vm, {}, {}) }
+    }
+
+    @Test
+    @Config(qualifiers = "tr-w360dp-h640dp-xhdpi")
+    fun editorTransitionNarrow() {
+        val vm = passing()
+        shoot("editor-transition-narrow") { EditorScreen(vm, {}, {}) }
+    }
+
+    @Test
+    @Config(qualifiers = "tr-w860dp-h400dp-land-xhdpi")
+    fun editorTransitionSideways() {
+        val vm = passing()
+        shoot("editor-transition-sideways") { EditorScreen(vm, {}, {}) }
     }
 
     /** The least room there is for the longest times. */

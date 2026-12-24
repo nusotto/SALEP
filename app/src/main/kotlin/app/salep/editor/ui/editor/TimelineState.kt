@@ -100,6 +100,9 @@ class TimelineState {
             .minByOrNull { abs(it - sample) }?.takeIf { abs(it - sample) <= reach }
     }
 
+    /** Whether every clip is where the project has it, and not under a finger. */
+    val steady: Boolean get() = trim == null && clipDrag == null
+
     fun start(clip: ClipView): Long = trim?.takeIf { it.clip == clip.id && !it.end }?.landing ?: clip.startSample
 
     fun end(clip: ClipView): Long = trim?.takeIf { it.clip == clip.id && it.end }?.landing ?: clip.endSample

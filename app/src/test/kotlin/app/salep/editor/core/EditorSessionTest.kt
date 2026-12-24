@@ -31,6 +31,25 @@ class EditorSessionTest {
     }
 
     @Test
+    fun `every transition crosses the bridge`() {
+        val s = session()
+        val clip = s.apply(Command.InsertMedia(s.apply(Command.AddAsset(video()))!!, null, 0))!!
+        assertNull(s.state.value.clip(clip)!!.cut)
+        val right = s.apply(Command.Split(clip, s.rate.frameToSample(20)))!!
+        fun cut() = s.state.value.clip(right)!!.cut!!
+        assertEquals(CutView(longest = 20), cut())
+        assertEquals(24, TransitionKind.entries.size)
+        for (kind in TransitionKind.entries) {
+            s.apply(Command.SetTransition(right, Transition(kind, 10)))
+            assertEquals(PlayedTransition(kind, 10, 15 * 1600L, 25 * 1600L), cut().transition)
+        }
+        s.apply(Command.SetTransition(right, null))
+        assertNull(cut().transition)
+        s.apply(Command.SetTransitions(s.state.value.trackOf(right)!!.id, Transition(TransitionKind.Melt, 4)))
+        assertEquals(TransitionKind.Melt, cut().transition!!.kind)
+    }
+
+    @Test
     fun `every command crosses the bridge`() {
         val s = session()
         val asset = s.apply(Command.AddAsset(video()))!!

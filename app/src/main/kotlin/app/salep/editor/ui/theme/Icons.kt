@@ -18,6 +18,7 @@ object Icons {
     val Pause = solid("M7 5.5h3.5v13H7zM13.5 5.5H17v13h-3.5z")
     val Grid = line("M4 6v12M9.33 6v12M14.66 6v12M20 6v12M4 6h16M4 18h16")
     val Split = line("M12 4v16M8 8H4v8h4M16 8h4v8h-4")
+    val Transition = line("M4 6.5l8 5.5-8 5.5zM20 6.5L12 12l8 5.5z")
     val Trash = line("M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12")
     val Pencil = line("M5 19l1-4L16 5l3 3L9 18z")
     val StepBack = line("M14 7l-5 5 5 5M18 7v10")
