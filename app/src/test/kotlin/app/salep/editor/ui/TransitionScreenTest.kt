@@ -135,6 +135,30 @@ class TransitionScreenTest {
     }
 
     @Test
+    fun `a look cut short by the end of the film is over`() {
+        val asset = session.apply(Command.AddAsset(Asset(kind = Kind.Image, uri = "content://a", name = "a", durationUs = 0)))!!
+        fun put(frame: Long) = session.apply(Command.InsertMedia(asset, null, at(frame)))!!.also {
+            session.apply(Command.TrimEnd(it, at(frame + 10)))
+        }
+        put(0)
+        val clip = put(10)
+        session.apply(Command.SetTransition(clip, Transition(TransitionKind.Blur, 10)))
+        val engine = StillEngine()
+        vm = EditorViewModel(session, engine, Shelf()) {}
+        vm.editCut(clip)
+        vm.playTransition()
+        engine.pause()
+        engine.frame = 20
+        vm.follow()
+        assertEquals(false to 20L, vm.playing to vm.playhead)
+        vm.run(Command.TrimEnd(clip, at(90)))
+        vm.togglePlay()
+        engine.frame = 60
+        vm.follow()
+        assertTrue("goes on", vm.playing)
+    }
+
+    @Test
     fun `the panel opens where the transition in use is`() {
         val (_, clip) = row(2)
         session.apply(Command.SetTransition(clip, Transition(TransitionKind.Blink, 20)))

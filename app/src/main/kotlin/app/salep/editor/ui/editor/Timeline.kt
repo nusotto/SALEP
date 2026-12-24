@@ -455,8 +455,10 @@ private fun Clip(
     ) {
         // The name stays in sight while the start of the clip is off to the left.
         val hidden: Density.() -> Int = { (-timeline.x(timeline.start(clip))).coerceIn(0, LaneMargin.roundToPx().toLong()).toInt() }
+        val side = if (isSelected) 14.dp else 8.dp
         Column(
-            Modifier.offset { IntOffset(hidden(), 0) }.padding(horizontal = if (isSelected) 14.dp else 8.dp, vertical = 5.dp)
+            // Beside the button on the cut.
+            Modifier.offset { IntOffset(hidden(), 0) }.padding(if (clip.cut == null) side else 16.dp, 5.dp, side, 5.dp)
                 .align(Alignment.CenterStart),
         ) {
             Text(name, color = Palette.OnClip, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)

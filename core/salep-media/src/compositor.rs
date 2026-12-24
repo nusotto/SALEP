@@ -217,7 +217,12 @@ impl Compositor {
         let layers = passing().flat_map(|p| [(p.kind, &p.from), (p.kind, &p.to)]);
         for (i, (kind, layer)) in layers.enumerate() {
             if asides.get(i).is_none_or(|a| a.size != viewport) {
-                let Ok(aside) = Aside::new(gl, viewport) else { break };
+                let Ok(aside) = Aside::new(gl, viewport) else {
+                    // What is left there shows something else, or in another size.
+                    let kept = asides.len().min(i);
+                    asides.drain(kept..).for_each(|a| a.delete(gl));
+                    break;
+                };
                 if i < asides.len() {
                     std::mem::replace(&mut asides[i], aside).delete(gl);
                 } else {
@@ -533,6 +538,24 @@ mod tests {
             s.draw((800, 400), &[Picture::Passing(Passing { from, to, kind, at: 0.5 })]);
             assert_eq!(s.at(size.0 / 4, size.1 / 2), BLUE, "{size:?}");
             assert_eq!(s.at(size.0 * 3 / 4, size.1 / 2), RED, "{size:?}");
+        }
+    }
+
+    #[test]
+    fn without_room_for_a_transition_it_is_a_plain_cut() {
+        let mut s = Stage::new((40, 20));
+        let [red, green, blue, white] = [RED, GREEN, BLUE, WHITE].map(|c| s.picture(1, 1, &[c]));
+        let all = quad(0.0, 0.0, 40.0, 20.0);
+        let kind = TransitionKind::Crossfade;
+        let passing = |from, to, at| {
+            [Picture::Passing(Passing { from: Some(item(from, all)), to: Some(item(to, all)), kind, at })]
+        };
+        s.draw((40, 20), &passing(red, green, 0.5));
+        // No GPU has textures this wide.
+        s.size = (1 << 20, 20);
+        for (at, colour) in [(0.4, BLUE), (0.6, WHITE)] {
+            s.draw((40, 20), &passing(blue, white, at));
+            assert_eq!(s.at(5, 5), colour);
         }
     }
 }

@@ -17,11 +17,12 @@ kayan noktalı saniye yoktur.
   kırpma, metin stili ve süresi.
 - Quantize to Frames ayarı; ses için alt-kare hassasiyeti.
 - Donanım hızlandırmalı önizleme ve aynı çizim motoruyla MP4 (H.264 + AAC) çıktısı.
+- Klipler arası 24 hazır geçiş.
 - Geri al/yinele, otomatik kayıt, Türkçe ve İngilizce arayüz.
 
 ## Hedef dışı
 
-Efekt, geçiş, keyframe animasyonu, hız değiştirme, bulut, hesap, şablon mağazası.
+Efekt, keyframe animasyonu, hız değiştirme, bulut, hesap, şablon mağazası.
 
 ## Kaçınılacaklar
 
@@ -71,6 +72,19 @@ Efekt, geçiş, keyframe animasyonu, hız değiştirme, bulut, hesap, şablon ma
 - Her değişiklik tek bir komuttur; geri al/yinele bunun üzerinden çalışır.
 - Kompozisyon ayarı değişmez bir değerdir; yalnızca denetimli bir güncelleme komutuyla değişir.
   Kare hızı değişirse görsel klipler yeni ızgaraya, bitişik kesimler bitişik kalacak şekilde taşınır.
+
+### Geçişler
+
+- Geçiş bir kesime aittir ve kesimden sonra gelen klipte saklanır (tür ve kare cinsinden süre).
+  Kesim de filmin süresi de değişmez; geçiş kesimin iki yanına yarı yarıya yayılır.
+- İki klip de o sırada kırpılmış kısmından devam eder. Kaynakta öyle bir kısım yoksa ilk ya da
+  son kare donar.
+- En çok 3 saniye sürer, ama iki klibin kısasından uzun olamaz. Böylece art arda iki geçiş hiç
+  üst üste gelmez.
+- Klipler artık birbirine değmiyorsa geçiş silinir. Taşınan klip geçişini götürmez, bölünme yeri
+  düz kesmedir.
+- Videoların kendi sesi geçiş boyunca eşit yükseklikte birinden diğerine geçer. Ses kanallarında
+  geçiş yoktur.
 
 ## Approaches
 

@@ -14,6 +14,8 @@ import app.salep.editor.core.Asset
 import app.salep.editor.core.Command
 import app.salep.editor.core.EditorSession
 import app.salep.editor.core.FrameRate
+import app.salep.editor.core.Transition
+import app.salep.editor.core.TransitionKind
 import app.salep.editor.media.DeviceLibrary
 import app.salep.editor.media.EngineHost
 import app.salep.editor.media.NativeMedia
@@ -69,9 +71,29 @@ fun EditorSession.export(): File {
     return out
 }
 
-/** The number that the bars of `counter.mp4` spell, read from the middle of a picture. */
-fun Bitmap.number(): Int = (0 until 8).fold(0) { n, bar ->
-    val pixel = getPixel(width * (2 * bar + 1) / 16, height / 2)
+/**
+ * One clip whose middle is cut out, so that both sides of the cut at frame 30 have more to show,
+ * followed at frame 75 by the start of the same file, up to frame 90. The picture passes both cuts
+ * in [len] frames, with the new one coming from the top. Returns the clips that come in.
+ */
+fun EditorSession.passes(len: Long): List<Int> {
+    val clip = put("counter.mp4", 0)
+    val rest = apply(Command.Split(clip, rate.frameToSample(45)))!!
+    apply(Command.TrimEnd(clip, rate.frameToSample(30)))
+    val track = state.value.trackOf(rest)!!.id
+    apply(Command.MoveClip(rest, track, rate.frameToSample(30)))
+    val next = apply(Command.InsertMedia(state.value.clip(rest)!!.asset!!, track, rate.frameToSample(75)))!!
+    apply(Command.TrimEnd(next, rate.frameToSample(90)))
+    apply(Command.SetTransitions(track, Transition(TransitionKind.WipeDown, len)))
+    return listOf(rest, next)
+}
+
+/** The numbers in the upper and in the lower half. */
+fun Bitmap.numbers() = number(height / 4) to number(height * 3 / 4)
+
+/** The number that the bars of `counter.mp4` spell in one row of a picture. */
+fun Bitmap.number(y: Int = height / 2): Int = (0 until 8).fold(0) { n, bar ->
+    val pixel = getPixel(width * (2 * bar + 1) / 16, y)
     n * 2 + if (Color.green(pixel) > 127) 1 else 0
 }
 

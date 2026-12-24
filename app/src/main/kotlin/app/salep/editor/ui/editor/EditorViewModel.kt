@@ -141,7 +141,8 @@ class EditorViewModel(
         // In this order, so that the last frame is not missed when the engine stops in between.
         playing = engine.playing
         moveTo(engine.frame)
-        stopAt?.let { if (playing && playhead >= it) seek(it) }
+        if (!playing) stopAt = null
+        stopAt?.let { if (playhead >= it) seek(it) }
     }
 
     fun setSurface(surface: Surface?, width: Int, height: Int) = engine.setSurface(surface, width, height)
