@@ -1,0 +1,250 @@
+//! The project: a composition, a stack of tracks and the media they use.
+
+use serde::{Deserialize, Serialize};
+
+use crate::composition::Composition;
+use crate::time::{FrameRate, SAMPLE_RATE};
+
+/// What a track holds and what a clip shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Kind {
+    #[default]
+    Video,
+    Image,
+    Text,
+    Audio,
+}
+
+impl Kind {
+    /// Whether a track of this kind may hold a clip of kind `clip`.
+    pub fn accepts(self, clip: Kind) -> bool {
+        self == clip || (self.is_picture() && clip.is_picture())
+    }
+
+    fn is_picture(self) -> bool {
+        matches!(self, Kind::Video | Kind::Image)
+    }
+}
+
+/// Clip times are counted in the unit of their track: frames, or samples on an audio track.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Track {
+    pub id: u32,
+    pub kind: Kind,
+    /// Counts tracks of the same kind, for labels such as "V2".
+    pub number: u32,
+    pub visible: bool,
+    pub locked: bool,
+    pub muted: bool,
+    /// Audio only: stay sample-accurate while the project quantizes to frames.
+    pub subframe: bool,
+    /// Sorted by start, never overlapping.
+    pub clips: Vec<Clip>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Clip {
+    pub id: u32,
+    pub start: i64,
+    pub len: i64,
+    /// Offset of the first shown unit inside the source, in the unit of the track.
+    pub source_in: i64,
+    pub content: Content,
+    pub placement: Placement,
+}
+
+impl Clip {
+    pub fn end(&self) -> i64 {
+        self.start + self.len
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Content {
+    Media { asset: u32 },
+    Text { style: TextStyle },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Align {
+    Start,
+    #[default]
+    Center,
+    End,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextStyle {
+    pub text: String,
+    /// Letter height in thousandths of the canvas height.
+    pub size: u16,
+    /// ARGB; an alpha of zero in `background` means no box.
+    pub color: u32,
+    pub background: u32,
+    pub bold: bool,
+    pub italic: bool,
+    pub align: Align,
+}
+
+/// Where a picture sits on the canvas, in thousandths: its centre, and its size relative to
+/// fitting the canvas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Placement {
+    pub x: i32,
+    pub y: i32,
+    pub scale: i32,
+}
+
+impl Default for Placement {
+    fn default() -> Self {
+        Self { x: 500, y: 500, scale: 1000 }
+    }
+}
+
+/// A file the project refers to. SALEP never copies or alters it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Asset {
+    pub id: u32,
+    pub kind: Kind,
+    pub uri: String,
+    pub name: String,
+    pub duration_us: i64,
+    pub width: u32,
+    pub height: u32,
+    /// Clockwise degrees the picture must be turned to stand upright.
+    pub rotation: u16,
+    pub has_audio: bool,
+}
+
+impl Asset {
+    /// Length in the unit of the track that holds it; `None` when it can last forever.
+    pub fn source_len(&self, rate: FrameRate) -> Option<i64> {
+        match self.kind {
+            Kind::Video => Some(rate.us_to_frames(self.duration_us)),
+            Kind::Audio => Some((self.duration_us as i128 * SAMPLE_RATE as i128 / 1_000_000) as i64),
+            Kind::Image | Kind::Text => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Project {
+    pub name: String,
+    pub composition: Composition,
+    pub quantize: bool,
+    /// Bottom to top: the index is the z-order.
+    pub tracks: Vec<Track>,
+    pub assets: Vec<Asset>,
+    pub next_id: u32,
+}
+
+impl Project {
+    pub fn new(name: impl Into<String>, composition: Composition) -> Self {
+        Self {
+            name: name.into(),
+            composition,
+            quantize: true,
+            tracks: Vec::new(),
+            assets: Vec::new(),
+            next_id: 1,
+        }
+    }
+
+    pub fn rate(&self) -> FrameRate {
+        self.composition.rate()
+    }
+
+    pub fn track(&self, id: u32) -> Option<&Track> {
+        self.tracks.iter().find(|t| t.id == id)
+    }
+
+    pub fn asset(&self, id: u32) -> Option<&Asset> {
+        self.assets.iter().find(|a| a.id == id)
+    }
+
+    /// Indices of the track and the clip.
+    pub fn find_clip(&self, id: u32) -> Option<(usize, usize)> {
+        self.tracks
+            .iter()
+            .enumerate()
+            .find_map(|(t, track)| track.clips.iter().position(|c| c.id == id).map(|c| (t, c)))
+    }
+
+    pub fn clip_kind(&self, clip: &Clip) -> Option<Kind> {
+        match &clip.content {
+            Content::Media { asset } => self.asset(*asset).map(|a| a.kind),
+            Content::Text { .. } => Some(Kind::Text),
+        }
+    }
+
+    /// How much source a clip has, in the unit of its track.
+    pub fn source_len(&self, clip: &Clip) -> Option<i64> {
+        match &clip.content {
+            Content::Media { asset } => self.asset(*asset)?.source_len(self.rate()),
+            Content::Text { .. } => None,
+        }
+    }
+
+    /// Converts a position in the unit of `track` to a sample.
+    pub fn to_sample(&self, track: &Track, at: i64) -> i64 {
+        if track.kind == Kind::Audio {
+            at
+        } else {
+            self.rate().frame_to_sample(at)
+        }
+    }
+
+    /// Frames needed to reach the end of the last clip.
+    pub fn duration_frames(&self) -> i64 {
+        let end = |t: &Track| {
+            let end = t.clips.last().map_or(0, Clip::end);
+            if t.kind == Kind::Audio {
+                self.rate().sample_to_frame_ceil(end)
+            } else {
+                end
+            }
+        };
+        self.tracks.iter().map(end).max().unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::time::FrameRate;
+
+    #[test]
+    fn pictures_share_tracks_but_text_and_audio_do_not() {
+        use Kind::*;
+        let table = [
+            (Video, [true, true, false, false]),
+            (Image, [true, true, false, false]),
+            (Text, [false, false, true, false]),
+            (Audio, [false, false, false, true]),
+        ];
+        for (track, expected) in table {
+            for (clip, ok) in [Video, Image, Text, Audio].into_iter().zip(expected) {
+                assert_eq!(track.accepts(clip), ok, "{clip:?} on {track:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn source_length_is_whole_project_units() {
+        let ntsc = FrameRate::new(30_000, 1001).unwrap();
+        let mut asset = Asset { kind: Kind::Video, duration_us: 1_000_000, ..Asset::default() };
+        assert_eq!(asset.source_len(ntsc), Some(29));
+        asset.kind = Kind::Audio;
+        assert_eq!(asset.source_len(ntsc), Some(48_000));
+        asset.kind = Kind::Image;
+        assert_eq!(asset.source_len(ntsc), None);
+    }
+}
