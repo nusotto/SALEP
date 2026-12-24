@@ -12,6 +12,7 @@ pub mod loss;
 pub mod quality;
 pub mod ring;
 pub mod state;
+mod things;
 mod transitions;
 
 #[cfg(test)]

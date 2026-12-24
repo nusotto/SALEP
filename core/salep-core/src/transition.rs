@@ -36,15 +36,23 @@ pub enum TransitionKind {
     Jelly,
     Melt,
     Blink,
+    Tumble,
+    Fling,
+    Leaf,
+    Twirl,
+    Nail,
+    Page,
+    Fold,
+    Shatter,
 }
 
 impl TransitionKind {
-    pub const ALL: [Self; 24] = {
+    pub const ALL: [Self; 32] = {
         use TransitionKind::*;
         [
             Crossfade, FadeBlack, FadeWhite, Blur, PushLeft, PushRight, PushUp, PushDown, WipeLeft,
             WipeRight, WipeUp, WipeDown, Circle, Clock, Door, Blinds, Zoom, Spin, Pixelate, Dissolve, Bounce,
-            Jelly, Melt, Blink,
+            Jelly, Melt, Blink, Tumble, Fling, Leaf, Twirl, Nail, Page, Fold, Shatter,
         ]
     };
 }
@@ -197,6 +205,6 @@ mod tests {
             TransitionKind::ALL.iter().map(|k| serde_json::to_string(k).unwrap()).collect();
         names.sort();
         names.dedup();
-        assert_eq!(names.len(), 24);
+        assert_eq!(names.len(), 32);
     }
 }

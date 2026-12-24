@@ -1129,7 +1129,7 @@ mod tests {
                 let track = *tracks.get(roll(tracks.len().max(1) as i64) as usize).unwrap_or(&0);
                 let at = roll(500_000) - 20_000;
                 let asset = media[roll(media.len() as i64) as usize];
-                let transition = Transition { kind: TransitionKind::ALL[roll(24) as usize], len: roll(100) };
+                let transition = Transition { kind: TransitionKind::ALL[roll(32) as usize], len: roll(100) };
                 let transition = (roll(4) > 0).then_some(transition);
                 let command = match roll(19) {
                     0 | 1 => InsertMedia { asset, track: None, at },

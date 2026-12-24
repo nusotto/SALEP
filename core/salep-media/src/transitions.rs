@@ -5,6 +5,8 @@
 
 use salep_core::transition::TransitionKind::{self, *};
 
+use crate::things;
+
 const HEAD: &str = "#version 300 es
 precision highp float;
 // Whole numbers would otherwise be cut to 16 bits, which spoils the noise below.
@@ -246,6 +248,8 @@ pub fn source(kind: TransitionKind) -> String {
     const DOWN: &str = "vec2(0.0, 1.0)";
     let way = |way: &str, body: &str| format!("const vec2 WAY = {way};{body}");
     let through = |light: &str| format!("const vec3 THROUGH = vec3({light});{FADE}");
+    let thing = |body: &str| format!("{}{body}", things::SPACE);
+    let card = |pose: &str| thing(&format!("{pose}{}", things::CARD));
     let body = match kind {
         Crossfade => CROSSFADE.into(),
         FadeBlack => through("0.0"),
@@ -271,13 +275,21 @@ pub fn source(kind: TransitionKind) -> String {
         Jelly => JELLY.into(),
         Melt => MELT.into(),
         Blink => BLINK.into(),
+        Tumble => card(things::TUMBLE),
+        Fling => card(things::FLING),
+        Leaf => card(things::LEAF),
+        Twirl => card(things::TWIRL),
+        Nail => card(things::NAIL),
+        Page => thing(things::PAGE),
+        Fold => thing(things::FOLD),
+        Shatter => thing(things::SHATTER),
     };
     format!("{HEAD}{body}")
 }
 
 /// Whether it shows the pictures much smaller than they are, and needs them smoothed for that.
 pub fn looks_from_afar(kind: TransitionKind) -> bool {
-    matches!(kind, Blur | Pixelate | Zoom)
+    matches!(kind, Blur | Pixelate | Zoom | Tumble | Fling | Leaf | Twirl)
 }
 
 #[cfg(test)]
@@ -349,12 +361,13 @@ mod tests {
     fn each_is_something_of_its_own_on_the_way() {
         let pair = Pair::new();
         let mut seen: Vec<(Option<TransitionKind>, _)> =
-            vec![(None, pair.plain(pair.old)), (None, pair.plain(pair.new))];
+            [pair.old, pair.new].map(|t| (None, [pair.plain(t), pair.plain(t)].concat())).into();
         for kind in TransitionKind::ALL {
-            let part_way = pair.at(kind, 0.35);
+            // A card can be seen from its edge for a moment, which is hardly at all.
+            let part_way = [0.35, 0.6].map(|at| pair.at(kind, at)).concat();
             for (other, picture) in &seen {
                 let share = difference(&part_way, picture);
-                assert!(share > 0.1, "{kind:?} looks like {other:?}: {share}");
+                assert!(share > 0.05, "{kind:?} looks like {other:?}: {share}");
             }
             seen.push((Some(kind), part_way));
         }
@@ -425,5 +438,63 @@ mod tests {
         let pair = Pair::new();
         assert!(pair.at(FadeBlack, 0.5).iter().all(|p| *p == BLACK));
         assert!(pair.at(FadeWhite, 0.5).iter().all(|p| *p == WHITE));
+    }
+
+    const THINGS: [TransitionKind; 8] = [Tumble, Fling, Leaf, Twirl, Nail, Page, Fold, Shatter];
+
+    #[test]
+    fn things_go_and_leave_the_new_picture_lying_where_it_is() {
+        let pair = Pair::new();
+        let new = pair.plain(pair.new);
+        for kind in THINGS {
+            let in_place = |at: f32| {
+                // Only the new picture is without red.
+                let picture = pair.at(kind, at);
+                let shown = || picture.iter().zip(&new).filter(|(p, _)| p[0] == 0);
+                let moved =
+                    shown().filter(|(p, new)| (0..3).any(|i| p[i] > new[i].saturating_add(2))).count();
+                assert_eq!(moved, 0, "{kind:?} moves the new picture at {at}");
+                shown().count() as f32 / new.len() as f32
+            };
+            assert!(in_place(0.03) < 0.2, "{kind:?} starts with a jump");
+            assert!(in_place(0.45) > 0.1, "{kind:?} hides the new picture");
+            assert!(in_place(0.97) > 0.85, "{kind:?} is not gone in time");
+        }
+    }
+
+    #[test]
+    fn a_tumbling_card_tips_over_backwards() {
+        let pair = Pair::new();
+        let row = |picture: &[[u8; 4]], y: u32| {
+            (0..SIZE.0).filter(|x| picture[(y * SIZE.0 + x) as usize][0] > 127).count()
+        };
+        let early = pair.at(Tumble, 0.1);
+        let (top, bottom) = (row(&early, 10), row(&early, 44));
+        assert!(top > 60 && top + 3 < bottom, "the top goes away first: {top} above, {bottom} below");
+        let thin = pair.at(Tumble, 0.36);
+        let seen = (0..SIZE.1).filter(|y| row(&thin, *y) > 5).count();
+        assert!(seen < 8, "seen from its edge, it is {seen} rows high");
+        // Blue counts the rows of the old picture.
+        let later = pair.at(Tumble, 0.55);
+        let blue = |y: u32| later[(y * SIZE.0 + SIZE.0 / 2) as usize][2];
+        assert!(blue(23) > blue(30) + 15, "upside down: {} above {}", blue(23), blue(30));
+        let wide = (0..SIZE.1).map(|y| row(&later, y)).max().unwrap();
+        assert!((35..52).contains(&wide), "{wide} wide");
+    }
+
+    #[test]
+    fn pages_and_folded_pictures_have_a_back_of_paper() {
+        let pair = Pair::new();
+        for kind in [Page, Fold] {
+            let paper = pair.at(kind, 0.45).iter().filter(|p| p[..3].iter().all(|c| *c > 150)).count();
+            assert!(paper > 200, "{kind:?} shows {paper} pixels of paper");
+        }
+    }
+
+    #[test]
+    fn glass_cracks_before_it_falls() {
+        let pair = Pair::new();
+        let share = difference(&pair.at(Shatter, 0.09), &pair.plain(pair.old));
+        assert!((0.01..0.4).contains(&share), "{share} of it is cracked");
     }
 }
