@@ -40,7 +40,9 @@ fn layer(p: &Project, clip: &Clip, frame: i64) -> Option<Layer> {
     let source = match &clip.content {
         Content::Text { style } => LayerSource::Text(style.clone()),
         Content::Media { asset } => match p.asset(*asset)?.kind {
-            Kind::Video => LayerSource::Video { asset: *asset, target_us: source_time(p.rate(), clip, frame) },
+            Kind::Video => {
+                LayerSource::Video { asset: *asset, target_us: source_time(p.rate(), clip, frame) }
+            }
             Kind::Image => LayerSource::Image { asset: *asset },
             _ => return None,
         },
@@ -71,6 +73,14 @@ pub struct Quad {
     pub y: f32,
     pub w: f32,
     pub h: f32,
+}
+
+impl Quad {
+    /// Divides the size around the same centre, for pictures drawn finer than they are shown.
+    pub fn shrink(self, by: u32) -> Self {
+        let (w, h) = (self.w / by as f32, self.h / by as f32);
+        Self { x: self.x + (self.w - w) / 2.0, y: self.y + (self.h - h) / 2.0, w, h }
+    }
 }
 
 /// Fits a picture inside the canvas, then applies the clip's own placement.
@@ -224,6 +234,8 @@ mod tests {
     fn text_keeps_its_own_size() {
         let q = place((1000, 1000), (300, 100), Placement { x: 500, y: 900, scale: 1000 });
         assert_eq!(q, Quad { x: 350.0, y: 850.0, w: 300.0, h: 100.0 });
+        let fine = place((1000, 1000), (600, 200), Placement { x: 500, y: 900, scale: 1000 });
+        assert_eq!(fine.shrink(2), q, "drawn with twice the detail, it looks the same");
     }
 
     #[test]

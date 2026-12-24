@@ -43,12 +43,14 @@ class ScreenshotTest {
         override fun seek(frame: Long) = Unit
         override fun play() = Unit
         override fun pause() = Unit
+        override fun rest(on: Boolean) = Unit
         override fun release() = Unit
     }
 
     private object Shelf : MediaLibrary {
         override suspend fun open(uri: Uri): Asset? = null
         override suspend fun isMissing(asset: Asset) = asset.name.startsWith("eski")
+        override suspend fun nameOf(uri: Uri) = uri.toString()
     }
 
     private fun shoot(name: String, act: () -> Unit = {}, content: @Composable () -> Unit) {

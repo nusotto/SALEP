@@ -6,7 +6,7 @@ use std::rc::Rc;
 use glow::HasContext;
 use salep_core::plan::Quad;
 
-use crate::egl::GpuError;
+use crate::Error;
 
 /// What a camera or decoder produces; needs its own kind of sampler.
 pub const EXTERNAL: u32 = 0x8D65;
@@ -21,10 +21,12 @@ pub struct DrawItem {
     pub uv: [f32; 8],
 }
 
-/// Texture corners for a picture that fills `crop` (left, top, right, bottom) of a larger
-/// `buffer` and has to be turned `rotation` degrees clockwise. The result lists top left, top
+/// Left, top, right and bottom.
+pub type Crop = (i32, i32, i32, i32);
+
+/// Texture corners for a picture that fills `crop` of a larger `buffer` and has to be turned `rotation` degrees clockwise. The result lists top left, top
 /// right, bottom left and bottom right as seen on the canvas.
-pub fn uv_for(crop: (i32, i32, i32, i32), buffer: (u32, u32), rotation: u16) -> [f32; 8] {
+pub fn uv_for(crop: Crop, buffer: (u32, u32), rotation: u16) -> [f32; 8] {
     // Smoothing reaches half a pixel further, and for colour in video a whole one. Next to
     // padding it must not reach across.
     let edge = |at: i32, size: u32, inwards: f32| {
@@ -82,11 +84,11 @@ pub struct Compositor {
 }
 
 impl Compositor {
-    pub fn new(gl: Rc<glow::Context>) -> Result<Self, GpuError> {
+    pub fn new(gl: Rc<glow::Context>) -> Result<Self, Error> {
         unsafe {
             let picture = program(&gl, PICTURE)?;
-            let layout = gl.create_vertex_array().map_err(GpuError)?;
-            let corners = gl.create_buffer().map_err(GpuError)?;
+            let layout = gl.create_vertex_array().map_err(Error)?;
+            let corners = gl.create_buffer().map_err(Error)?;
             gl.bind_vertex_array(Some(layout));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(corners));
             gl.buffer_data_size(glow::ARRAY_BUFFER, 64, glow::STREAM_DRAW);
@@ -127,11 +129,11 @@ impl Compositor {
     }
 
     /// Makes a texture from RGBA rows, smooth at any smaller size.
-    pub fn upload(&self, w: u32, h: u32, rgba: &[u8]) -> Result<glow::Texture, GpuError> {
+    pub fn upload(&self, w: u32, h: u32, rgba: &[u8]) -> Result<glow::Texture, Error> {
         assert_eq!(rgba.len(), w as usize * h as usize * 4);
         let gl = &self.gl;
         unsafe {
-            let texture = gl.create_texture().map_err(GpuError)?;
+            let texture = gl.create_texture().map_err(Error)?;
             gl.bind_texture(glow::TEXTURE_2D, Some(texture));
             gl.tex_image_2d(
                 glow::TEXTURE_2D,
@@ -151,9 +153,9 @@ impl Compositor {
     }
 
     /// An empty texture that a decoder's buffers can be attached to.
-    pub fn external(&self) -> Result<glow::Texture, GpuError> {
+    pub fn external(&self) -> Result<glow::Texture, Error> {
         unsafe {
-            let texture = self.gl.create_texture().map_err(GpuError)?;
+            let texture = self.gl.create_texture().map_err(Error)?;
             self.gl.bind_texture(EXTERNAL, Some(texture));
             smooth(&self.gl, EXTERNAL, glow::LINEAR);
             Ok(texture)
@@ -205,14 +207,14 @@ unsafe fn smooth(gl: &glow::Context, target: u32, smaller: u32) {
     gl.tex_parameter_i32(target, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
 }
 
-unsafe fn program(gl: &glow::Context, fragment: &str) -> Result<glow::Program, GpuError> {
-    let program = gl.create_program().map_err(GpuError)?;
+unsafe fn program(gl: &glow::Context, fragment: &str) -> Result<glow::Program, Error> {
+    let program = gl.create_program().map_err(Error)?;
     for (kind, source) in [(glow::VERTEX_SHADER, VERTEX), (glow::FRAGMENT_SHADER, fragment)] {
-        let shader = gl.create_shader(kind).map_err(GpuError)?;
+        let shader = gl.create_shader(kind).map_err(Error)?;
         gl.shader_source(shader, source);
         gl.compile_shader(shader);
         if !gl.get_shader_compile_status(shader) {
-            return Err(GpuError(gl.get_shader_info_log(shader)));
+            return Err(Error(gl.get_shader_info_log(shader)));
         }
         gl.attach_shader(program, shader);
         // Goes away together with the program.
@@ -222,7 +224,7 @@ unsafe fn program(gl: &glow::Context, fragment: &str) -> Result<glow::Program, G
     gl.bind_attrib_location(program, CORNER, "corner");
     gl.link_program(program);
     if !gl.get_program_link_status(program) {
-        return Err(GpuError(gl.get_program_info_log(program)));
+        return Err(Error(gl.get_program_info_log(program)));
     }
     Ok(program)
 }
@@ -347,7 +349,10 @@ mod tests {
         let row = [RED, RED, RED, RED, GREEN, GREEN];
         let padded = s.picture(6, 2, &[row, row].concat());
         let uv = uv_for((0, 0, 4, 2), (6, 2), 0);
-        s.draw((60, 20), &[DrawItem { quad: quad(0.0, 0.0, 60.0, 20.0), texture: padded, external: false, uv }]);
+        s.draw(
+            (60, 20),
+            &[DrawItem { quad: quad(0.0, 0.0, 60.0, 20.0), texture: padded, external: false, uv }],
+        );
         for x in [0, 30, 59] {
             assert_eq!(s.at(x, 10), RED, "column {x}");
         }

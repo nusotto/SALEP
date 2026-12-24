@@ -81,7 +81,7 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit, onExport: (() -> Unit)
         if (maxHeight < 480.dp && maxWidth > maxHeight) {
             Row {
                 Column(Modifier.weight(0.8f)) {
-                    TopBar(view.name, onBack, onExport)
+                    TopBar(view.name, view.durationFrames > 0, onBack, onExport)
                     Preview(vm, view, Modifier.weight(1f))
                     Transport(vm, view)
                 }
@@ -89,7 +89,7 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit, onExport: (() -> Unit)
             }
         } else {
             Column {
-                TopBar(view.name, onBack, onExport)
+                TopBar(view.name, view.durationFrames > 0, onBack, onExport)
                 Preview(vm, view, Modifier.weight(1f))
                 Transport(vm, view)
                 Workbench(vm, view, Modifier.weight(1.1f))
@@ -114,11 +114,11 @@ private fun Workbench(vm: EditorViewModel, view: ProjectView, modifier: Modifier
 }
 
 @Composable
-private fun TopBar(name: String, onBack: () -> Unit, onExport: (() -> Unit)?) {
+private fun TopBar(name: String, canExport: Boolean, onBack: () -> Unit, onExport: (() -> Unit)?) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onBack) { Icon(Icons.Back, stringResource(R.string.back)) }
         Text(name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (onExport != null) TextButton(onExport, Modifier.testTag("export")) { Text(stringResource(R.string.export)) }
+        if (onExport != null) TextButton(onExport, Modifier.testTag("export"), enabled = canExport) { Text(stringResource(R.string.export)) }
     }
 }
 

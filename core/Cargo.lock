@@ -223,7 +223,9 @@ name = "salep-jni"
 version = "0.1.0"
 dependencies = [
  "jni",
+ "ndk-sys",
  "salep-core",
+ "salep-media",
  "serde_json",
 ]
 

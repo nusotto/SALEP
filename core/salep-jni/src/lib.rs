@@ -1,6 +1,8 @@
 //! The boundary with Kotlin. Nothing here decides anything; it only translates.
 
 mod editor;
+#[cfg(target_os = "android")]
+mod media;
 
 use jni::objects::JString;
 use jni::JNIEnv;

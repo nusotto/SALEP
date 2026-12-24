@@ -33,6 +33,17 @@
     <string name="timeline_empty">Başlamak için video, görsel, ses ya da metin ekle.</string>
 
     <string name="export">Dışa aktar</string>
+    <string name="export_running">Video hazırlanıyor</string>
+    <string name="export_frames">Kare %1$d / %2$d</string>
+    <string name="export_done">Video hazır</string>
+    <string name="export_place">Movies/SALEP klasöründe bulabilirsin.</string>
+    <string name="export_not_done">Video hazırlanamadı</string>
+    <string name="export_failed">Cihazda yeterli boş yer olduğundan emin olup yeniden dene.</string>
+    <string name="export_too_big">Bu cihaz bu boyutta video oluşturamıyor. Daha düşük çözünürlüklü bir projeyle dene.</string>
+    <string name="export_missing">Bazı dosyalar bulunamıyor. Kliplerini sil ya da dosyaları yerine koy, sonra yeniden dışa aktar.</string>
+    <string name="export_channel">Video çıktısı</string>
+    <string name="share">Paylaş</string>
+    <string name="watch">İzle</string>
 
     <string name="add_media">Video veya görsel ekle</string>
     <string name="add_media_short">Video, görsel</string>

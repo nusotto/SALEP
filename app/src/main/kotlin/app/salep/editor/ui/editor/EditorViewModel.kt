@@ -101,6 +101,8 @@ class EditorViewModel(
 
     fun setSurface(surface: Surface?, width: Int, height: Int) = engine.setSurface(surface, width, height)
 
+    fun rest(on: Boolean) = engine.rest(on)
+
     /** Leaving the screen: stop, and write what is not written yet. */
     fun pauseAndSave() {
         if (playing) togglePlay()
@@ -198,7 +200,7 @@ class EditorViewModel(
             for (uri in uris) {
                 val asset = library.open(uri)
                 if (asset == null) {
-                    notice = Notice(R.string.error_unreadable, uri.lastPathSegment?.substringAfterLast('/').orEmpty())
+                    notice = Notice(R.string.error_unreadable, library.nameOf(uri))
                     continue
                 }
                 val id = run(Command.AddAsset(asset)) ?: continue
@@ -206,6 +208,16 @@ class EditorViewModel(
                 select(clip)
                 at = view.clip(clip)?.endSample ?: at
             }
+        }
+    }
+
+    /** Hands the project over for export, unless a file it needs is gone. */
+    fun export(begin: (ProjectView, String) -> Unit) {
+        if (playing) togglePlay()
+        viewModelScope.launch {
+            checkFiles()
+            val used = view.tracks.flatMapTo(mutableSetOf()) { track -> track.clips.mapNotNull { it.asset } }
+            if (missing.any { it in used }) notice = Notice(R.string.export_missing) else begin(view, session.save())
         }
     }
 

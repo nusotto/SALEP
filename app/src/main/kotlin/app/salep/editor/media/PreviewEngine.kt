@@ -19,6 +19,9 @@ interface PreviewEngine {
     fun seek(frame: Long)
     fun play()
     fun pause()
+
+    /** While resting, the engine leaves the decoders to the export. */
+    fun rest(on: Boolean)
     fun release()
 }
 
@@ -28,4 +31,7 @@ interface MediaLibrary {
     suspend fun open(uri: Uri): Asset?
 
     suspend fun isMissing(asset: Asset): Boolean
+
+    /** What to call a file when talking about it. */
+    suspend fun nameOf(uri: Uri): String
 }

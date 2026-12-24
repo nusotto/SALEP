@@ -1,0 +1,213 @@
+//! Sound files as 48 kHz stereo, to the sample.
+
+use std::os::fd::OwnedFd;
+use std::ptr::null_mut;
+use std::sync::Arc;
+
+use salep_core::mix::SoundSource;
+use salep_core::model::Project;
+use salep_core::plan::{segments, Segment};
+use salep_core::resample::Resampler;
+use salep_core::time::SAMPLE_RATE;
+
+use super::sys::{log, Codec, Extractor, Feed};
+use crate::{Error, Host, Result};
+
+/// Decoders need a run-up before their output is right.
+const RUN_UP_US: i64 = 100_000;
+/// Up to this far ahead it is quicker to decode on than to seek.
+const SKIP: i64 = SAMPLE_RATE / 2;
+const MAX_READERS: usize = 12;
+
+struct Reader {
+    feed: Feed,
+    /// Made from the first output, as only the decoder knows its real rate and channels.
+    resampler: Option<Resampler>,
+    /// Decoded and not yet used stereo samples.
+    ready: Vec<f32>,
+    used: usize,
+    /// Source position of the next sample, unknown right after a seek.
+    at: Option<i64>,
+    ended: bool,
+}
+
+impl Reader {
+    fn open(file: OwnedFd) -> Result<Self> {
+        let extractor = Extractor::open(file)?;
+        let format = extractor.select("audio/")?;
+        const PCM_16: i32 = 2;
+        format.set(c"pcm-encoding", PCM_16);
+        let codec = Codec::decoder(&format, null_mut())?;
+        let feed = Feed::new(extractor, codec);
+        Ok(Self { feed, resampler: None, ready: Vec::new(), used: 0, at: None, ended: false })
+    }
+
+    /// Fills `out` from source sample `from`; beyond the end of the file there is silence.
+    fn read(&mut self, from: i64, out: &mut [f32]) -> Result<()> {
+        if !self.at.is_some_and(|at| (at..=at + SKIP).contains(&from)) {
+            self.seek(from)?;
+        }
+        let mut filled = 0;
+        while filled < out.len() {
+            if self.used == self.ready.len() {
+                if !self.decode()? {
+                    break;
+                }
+                continue;
+            }
+            let at = self.at.unwrap_or(0);
+            let wanted = from + (filled / 2) as i64;
+            let available = ((self.ready.len() - self.used) / 2) as i64;
+            if at < wanted {
+                let skip = (wanted - at).min(available);
+                self.advance(skip);
+            } else if at > wanted {
+                // The file starts later than its own clock says.
+                filled += ((at - wanted) as usize * 2).min(out.len() - filled);
+            } else {
+                let count = (out.len() - filled).min(available as usize * 2);
+                out[filled..filled + count].copy_from_slice(&self.ready[self.used..self.used + count]);
+                filled += count;
+                self.advance((count / 2) as i64);
+            }
+        }
+        Ok(())
+    }
+
+    fn advance(&mut self, samples: i64) {
+        self.used += samples as usize * 2;
+        self.at = self.at.map(|at| at + samples);
+    }
+
+    fn seek(&mut self, to: i64) -> Result<()> {
+        self.feed.seek(to * 1_000_000 / SAMPLE_RATE - RUN_UP_US)?;
+        if let Some(resampler) = &mut self.resampler {
+            resampler.reset();
+        }
+        self.ready.clear();
+        (self.used, self.at, self.ended) = (0, None, false);
+        Ok(())
+    }
+
+    /// Decodes a little more. Returns whether anything can still come.
+    fn decode(&mut self) -> Result<bool> {
+        if self.ended {
+            return Ok(false);
+        }
+        self.ready.clear();
+        self.used = 0;
+        let Some((index, info)) = self.feed.next()? else {
+            self.ended = true;
+            if let Some(resampler) = &mut self.resampler {
+                resampler.finish(&mut self.ready);
+            }
+            return Ok(!self.ready.is_empty());
+        };
+        if self.at.is_none() {
+            self.at = Some((info.presentationTimeUs * SAMPLE_RATE + 500_000).div_euclid(1_000_000));
+        }
+        let codec = &self.feed.codec;
+        let resampler = match &mut self.resampler {
+            Some(resampler) => resampler,
+            none => {
+                let format = codec.output_format()?;
+                let positive =
+                    |key| format.int(key).filter(|v| *v > 0).ok_or(Error::new("unknown sound format"));
+                none.insert(Resampler::new(
+                    positive(c"sample-rate")? as u32,
+                    positive(c"channel-count")? as usize,
+                ))
+            }
+        };
+        let bytes = codec.bytes(index, &info)?;
+        // Decoders align their buffers for the samples in them.
+        let (_, samples, _) = unsafe { bytes.align_to::<i16>() };
+        resampler.push(samples, &mut self.ready);
+        codec.release(index, false)?;
+        Ok(true)
+    }
+}
+
+/// What a project sounds like, and where its files are.
+pub struct Score {
+    pub segments: Vec<Segment>,
+    uris: Vec<(u32, String)>,
+}
+
+impl Score {
+    pub fn new(p: &Project) -> Self {
+        Self { segments: segments(p), uris: p.assets.iter().map(|a| (a.id, a.uri.clone())).collect() }
+    }
+}
+
+struct Slot {
+    asset: u32,
+    clip: u32,
+    /// `None` when the file cannot be read, which then stays silent.
+    reader: Option<Reader>,
+    used: u64,
+}
+
+/// The open sound files of a project.
+pub struct Sounds {
+    host: Arc<dyn Host>,
+    score: Arc<Score>,
+    slots: Vec<Slot>,
+    now: u64,
+}
+
+impl Sounds {
+    pub fn new(host: Arc<dyn Host>, score: Arc<Score>) -> Self {
+        Self { host, score, slots: Vec::new(), now: 0 }
+    }
+
+    pub fn score(&self) -> Arc<Score> {
+        self.score.clone()
+    }
+
+    pub fn set_score(&mut self, score: Arc<Score>) {
+        self.slots.retain(|s| s.reader.is_some() && score.segments.iter().any(|g| g.asset == s.asset));
+        self.score = score;
+    }
+
+    fn slot(&mut self, segment: &Segment, from: i64) -> usize {
+        let of_file = |s: &Slot| s.asset == segment.asset;
+        let continues = |s: &Slot| s.reader.as_ref().is_some_and(|r| r.at == Some(from));
+        let found = self
+            .slots
+            .iter()
+            .position(|s| of_file(s) && continues(s))
+            .or_else(|| self.slots.iter().position(|s| of_file(s) && s.clip == segment.clip));
+        found.unwrap_or_else(|| {
+            if self.slots.len() >= MAX_READERS {
+                if let Some(i) = (0..self.slots.len()).min_by_key(|i| self.slots[*i].used) {
+                    self.slots.swap_remove(i);
+                }
+            }
+            let uri = self.score.uris.iter().find(|(id, _)| *id == segment.asset).map(|(_, uri)| uri);
+            let file = uri.and_then(|uri| self.host.open(uri)).ok_or(Error::new("the file cannot be opened"));
+            let reader = file.and_then(Reader::open);
+            if let Err(e) = &reader {
+                log(&format!("sound of clip {}: {e}", segment.clip));
+            }
+            let (asset, clip) = (segment.asset, segment.clip);
+            self.slots.push(Slot { asset, clip, reader: reader.ok(), used: 0 });
+            self.slots.len() - 1
+        })
+    }
+}
+
+impl SoundSource for Sounds {
+    fn read(&mut self, segment: &Segment, from: i64, out: &mut [f32]) {
+        let i = self.slot(segment, from);
+        self.now += 1;
+        let slot = &mut self.slots[i];
+        (slot.clip, slot.used) = (segment.clip, self.now);
+        if let Some(reader) = &mut slot.reader {
+            if let Err(e) = reader.read(from, out) {
+                log(&format!("sound of clip {}: {e}", segment.clip));
+                slot.reader = None;
+            }
+        }
+    }
+}

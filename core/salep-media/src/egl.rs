@@ -1,10 +1,11 @@
 //! An OpenGL ES context on the current thread.
 
 use std::ffi::c_void;
-use std::fmt;
 use std::rc::Rc;
 
 use khronos_egl as egl;
+
+use crate::Error;
 
 type Egl = egl::DynamicInstance<egl::EGL1_4>;
 
@@ -17,18 +18,7 @@ const LIBRARY: &str = "libEGL.so";
 #[cfg(not(target_os = "android"))]
 const LIBRARY: &str = "libEGL.so.1";
 
-#[derive(Debug)]
-pub struct GpuError(pub String);
-
-impl fmt::Display for GpuError {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "graphics: {}", self.0)
-    }
-}
-
-impl std::error::Error for GpuError {}
-
-impl From<egl::Error> for GpuError {
+impl From<egl::Error> for Error {
     fn from(e: egl::Error) -> Self {
         Self(e.to_string())
     }
@@ -49,8 +39,8 @@ pub struct Gpu {
 pub struct Screen(egl::Surface);
 
 impl Gpu {
-    pub fn new() -> Result<Self, GpuError> {
-        let egl = unsafe { Egl::load_required_from_filename(LIBRARY) }.map_err(|e| GpuError(e.to_string()))?;
+    pub fn new() -> Result<Self, Error> {
+        let egl = unsafe { Egl::load_required_from_filename(LIBRARY) }.map_err(|e| Error(e.to_string()))?;
         let display = display(&egl)?;
         egl.initialize(display)?;
         egl.bind_api(egl::OPENGL_ES_API)?;
@@ -74,17 +64,17 @@ impl Gpu {
 
     /// # Safety
     /// `window` must be a live native window that outlives the returned screen.
-    pub unsafe fn open(&self, window: *mut c_void) -> Result<Screen, GpuError> {
+    pub unsafe fn open(&self, window: *mut c_void) -> Result<Screen, Error> {
         Ok(Screen(self.egl.create_window_surface(self.display, self.config, window, None)?))
     }
 
     /// Directs drawing to `screen`, or nowhere.
-    pub fn target(&self, screen: Option<&Screen>) -> Result<(), GpuError> {
+    pub fn target(&self, screen: Option<&Screen>) -> Result<(), Error> {
         let surface = screen.map_or(self.idle, |s| s.0);
         Ok(self.egl.make_current(self.display, Some(surface), Some(surface), Some(self.context))?)
     }
 
-    pub fn show(&self, screen: &Screen) -> Result<(), GpuError> {
+    pub fn show(&self, screen: &Screen) -> Result<(), Error> {
         Ok(self.egl.swap_buffers(self.display, screen.0)?)
     }
 
@@ -108,9 +98,9 @@ impl Gpu {
     /// # Safety
     /// `F` must be the function pointer type of `name`.
     #[cfg(target_os = "android")]
-    pub(crate) unsafe fn function<F: Copy>(&self, name: &str) -> Result<F, GpuError> {
+    pub(crate) unsafe fn function<F: Copy>(&self, name: &str) -> Result<F, Error> {
         const { assert!(size_of::<F>() == size_of::<extern "system" fn()>()) };
-        let f = self.egl.get_proc_address(name).ok_or_else(|| GpuError(format!("{name} is missing")))?;
+        let f = self.egl.get_proc_address(name).ok_or_else(|| Error(format!("{name} is missing")))?;
         Ok(std::mem::transmute_copy(&f))
     }
 }
@@ -125,40 +115,44 @@ impl Drop for Gpu {
 }
 
 #[cfg(target_os = "android")]
-fn display(egl: &Egl) -> Result<egl::Display, GpuError> {
-    unsafe { egl.get_display(egl::DEFAULT_DISPLAY) }.ok_or_else(|| GpuError("no display".into()))
+fn display(egl: &Egl) -> Result<egl::Display, Error> {
+    unsafe { egl.get_display(egl::DEFAULT_DISPLAY) }.ok_or_else(|| Error("no display".into()))
 }
 
 /// Tests draw without any window system.
 #[cfg(not(target_os = "android"))]
-fn display(egl: &Egl) -> Result<egl::Display, GpuError> {
+fn display(egl: &Egl) -> Result<egl::Display, Error> {
     const PLATFORM_SURFACELESS_MESA: egl::Enum = 0x31DD;
-    type GetPlatformDisplay =
-        extern "system" fn(egl::Enum, *mut c_void, *const egl::Int) -> egl::EGLDisplay;
+    type GetPlatformDisplay = extern "system" fn(egl::Enum, *mut c_void, *const egl::Int) -> egl::EGLDisplay;
     let f = egl
         .get_proc_address("eglGetPlatformDisplayEXT")
-        .ok_or_else(|| GpuError("no eglGetPlatformDisplayEXT".into()))?;
+        .ok_or_else(|| Error("no eglGetPlatformDisplayEXT".into()))?;
     unsafe {
         let get: GetPlatformDisplay = std::mem::transmute(f);
         let display = get(PLATFORM_SURFACELESS_MESA, std::ptr::null_mut(), std::ptr::null());
         if display.is_null() {
-            return Err(GpuError("no surfaceless display".into()));
+            return Err(Error("no surfaceless display".into()));
         }
         Ok(egl::Display::from_ptr(display))
     }
 }
 
-fn choose_config(egl: &Egl, display: egl::Display) -> Result<egl::Config, GpuError> {
+fn choose_config(egl: &Egl, display: egl::Display) -> Result<egl::Config, Error> {
     let base = [
-        egl::RENDERABLE_TYPE, OPENGL_ES3_BIT,
-        egl::RED_SIZE, 8,
-        egl::GREEN_SIZE, 8,
-        egl::BLUE_SIZE, 8,
-        egl::ALPHA_SIZE, 8,
+        egl::RENDERABLE_TYPE,
+        OPENGL_ES3_BIT,
+        egl::RED_SIZE,
+        8,
+        egl::GREEN_SIZE,
+        8,
+        egl::BLUE_SIZE,
+        8,
+        egl::ALPHA_SIZE,
+        8,
     ];
     let window = [egl::SURFACE_TYPE, egl::WINDOW_BIT | egl::PBUFFER_BIT, RECORDABLE_ANDROID, 1, egl::NONE];
     let offscreen = [egl::SURFACE_TYPE, egl::PBUFFER_BIT, egl::NONE];
     let rest: &[egl::Int] = if cfg!(target_os = "android") { &window } else { &offscreen };
     egl.choose_first_config(display, &[&base, rest].concat())?
-        .ok_or_else(|| GpuError("no suitable configuration".into()))
+        .ok_or_else(|| Error("no suitable configuration".into()))
 }

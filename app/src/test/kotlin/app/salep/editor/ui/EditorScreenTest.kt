@@ -56,12 +56,14 @@ class EditorScreenTest {
         override fun seek(frame: Long) { this.frame = frame }
         override fun play() { playing = true }
         override fun pause() { playing = false }
+        override fun rest(on: Boolean) = Unit
         override fun release() = Unit
     }
 
     private class Shelf(private val gone: Set<String> = emptySet()) : MediaLibrary {
         override suspend fun open(uri: Uri): Asset? = null
         override suspend fun isMissing(asset: Asset) = asset.uri in gone
+        override suspend fun nameOf(uri: Uri) = uri.toString()
     }
 
     private val rate = FrameRate(30, 1)

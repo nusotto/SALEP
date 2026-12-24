@@ -14,5 +14,9 @@ jni = "0.21"
 salep-core = { path = "../salep-core" }
 serde_json = "1"
 
+[target.'cfg(target_os = "android")'.dependencies]
+ndk-sys = { version = "0.6", features = ["bitmap", "nativewindow"] }
+salep-media = { path = "../salep-media" }
+
 [lints]
 workspace = true
