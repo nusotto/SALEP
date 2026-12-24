@@ -104,7 +104,8 @@ fun Timeline(vm: EditorViewModel, view: ProjectView, modifier: Modifier = Modifi
     Column(
         modifier.clipToBounds().pinchToZoom(timeline::zoom).scrub(vm).drawWithContent {
             drawContent()
-            playhead(timeline, view, headerPx)
+            // With nothing to point at it would only cross out the hint.
+            if (rows.isNotEmpty()) playhead(timeline, view, headerPx)
         },
     ) {
         Row(Modifier.height(RulerHeight)) {
