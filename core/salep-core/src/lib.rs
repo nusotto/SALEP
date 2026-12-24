@@ -3,8 +3,12 @@
 pub mod composition;
 pub mod edit;
 pub mod history;
+pub mod mix;
 pub mod model;
+pub mod pick;
 mod place;
+pub mod plan;
+pub mod resample;
 pub mod store;
 pub mod time;
 pub mod view;
