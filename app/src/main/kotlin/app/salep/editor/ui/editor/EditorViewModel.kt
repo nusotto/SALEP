@@ -26,6 +26,7 @@ import app.salep.editor.core.Transition
 import app.salep.editor.core.TransitionKind
 import app.salep.editor.media.MediaLibrary
 import app.salep.editor.media.PreviewEngine
+import java.io.IOException
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
@@ -41,6 +42,7 @@ class EditorViewModel(
     val session: EditorSession,
     private val engine: PreviewEngine,
     private val library: MediaLibrary,
+    /** Writes the project, or throws an [IOException]. */
     private val save: (String) -> Unit,
 ) : ViewModel() {
     val state: StateFlow<ProjectView> = session.state
@@ -57,6 +59,9 @@ class EditorViewModel(
     var selected by mutableIntStateOf(NONE)
         private set
     var editingText by mutableStateOf(false)
+        private set
+    /** Counts how often undo or redo brought back another state, which text fields then show. */
+    var restored by mutableIntStateOf(0)
         private set
     /** The clip that a transition is being picked for, or [NONE]. */
     var editedCut by mutableIntStateOf(NONE)
@@ -149,10 +154,10 @@ class EditorViewModel(
 
     fun rest(on: Boolean) = engine.rest(on)
 
-    /** Leaving the screen: stop, and write what is not written yet. */
-    fun pauseAndSave() {
+    /** Leaving the screen: stop, and write what is not written yet. Returns whether that worked. */
+    fun pauseAndSave(): Boolean {
         if (playing) togglePlay()
-        writeNow()
+        return writeNow()
     }
 
     private fun moveTo(frame: Long) {
@@ -181,6 +186,7 @@ class EditorViewModel(
                     "locked" -> R.string.error_locked
                     "incompatible" -> R.string.error_incompatible
                     "outsideClip" -> R.string.error_outside_clip
+                    "full" -> R.string.error_full
                     else -> R.string.error_other
                 },
             )
@@ -189,11 +195,13 @@ class EditorViewModel(
 
     fun undo() {
         session.undo()
+        restored++
         changed()
     }
 
     fun redo() {
         session.redo()
+        restored++
         changed()
     }
 
@@ -428,10 +436,20 @@ class EditorViewModel(
         }
     }
 
-    private fun writeNow() {
-        if (!unsaved) return
+    /**
+     * Returns whether everything is on the disk now. What could not be written is tried again
+     * after the next edit and when leaving.
+     */
+    private fun writeNow(): Boolean {
+        if (!unsaved) return true
+        try {
+            save(session.save())
+        } catch (_: IOException) {
+            notice = Notice(R.string.save_failed)
+            return false
+        }
         unsaved = false
-        save(session.save())
+        return true
     }
 
     private suspend fun checkFiles() {

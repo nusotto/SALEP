@@ -50,11 +50,18 @@ pub struct Pixels {
     pub rgba: Vec<u8>,
 }
 
+/// Text as it was drawn.
+pub struct Lettering {
+    pub pixels: Pixels,
+    /// How many of its pixels lie side by side on one of the canvas.
+    pub detail: f32,
+}
+
 /// What only the app around the core can do. Called from any thread.
 pub trait Host: Send + Sync {
     /// Opens a file the user picked. Every call has its own read position.
     fn open(&self, uri: &str) -> Option<OwnedFd>;
 
-    /// Draws text for a canvas of this size, `scale` times larger.
-    fn text(&self, style: &TextStyle, canvas: (u32, u32), scale: u32) -> Option<Pixels>;
+    /// Draws text for a canvas of this size, `scale` times finer if a texture can hold that.
+    fn text(&self, style: &TextStyle, canvas: (u32, u32), scale: u32) -> Option<Lettering>;
 }

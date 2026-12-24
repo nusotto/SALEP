@@ -94,7 +94,8 @@ enum Subject {
 
 enum Texture {
     Loading(Loading<Pixels>),
-    Ready(glow::Texture, (u32, u32)),
+    /// With its size, and how much finer it is than the canvas, which only counts for text.
+    Ready(glow::Texture, (u32, u32), f32),
     Failed,
 }
 
@@ -279,7 +280,7 @@ impl Scene {
                 })
             }
             LayerSource::Image { asset } => {
-                let (texture, size) = self.finished(p, Subject::Picture(*asset))?;
+                let (texture, size, _) = self.finished(p, Subject::Picture(*asset))?;
                 Some(DrawItem {
                     quad: fit(canvas, size, 0, layer.placement),
                     texture,
@@ -289,9 +290,9 @@ impl Scene {
             }
             LayerSource::Text(style) => {
                 let scale = text_scale(layer.placement.scale);
-                let (texture, size) = self.finished(p, Subject::Text(style.clone(), scale))?;
+                let (texture, size, detail) = self.finished(p, Subject::Text(style.clone(), scale))?;
                 // The extra detail does not make it any larger.
-                let quad = place(canvas, size, layer.placement).shrink(scale);
+                let quad = place(canvas, size, layer.placement).shrink(detail);
                 Some(DrawItem { quad, texture, external: false, uv: WHOLE })
             }
         }
@@ -463,7 +464,7 @@ impl Scene {
                 }))
             }
             Subject::Text(style, scale) => match host.text(style, canvas, *scale) {
-                Some(pixels) => self.upload(Ok(pixels)),
+                Some(text) => self.upload(Ok(text.pixels), text.detail),
                 None => Texture::Failed,
             },
         };
@@ -471,14 +472,14 @@ impl Scene {
         self.stills.len() - 1
     }
 
-    fn finished(&mut self, p: &Project, subject: Subject) -> Option<(glow::Texture, (u32, u32))> {
+    fn finished(&mut self, p: &Project, subject: Subject) -> Option<(glow::Texture, (u32, u32), f32)> {
         let i = self.still(p, subject);
         if let Texture::Loading(loading) = &self.stills[i].texture {
             let pixels = loading.recv().unwrap_or_else(|_| Err(Error::new("loading broke off")));
-            self.stills[i].texture = self.upload(pixels);
+            self.stills[i].texture = self.upload(pixels, 1.0);
         }
         match self.stills[i].texture {
-            Texture::Ready(texture, size) => Some((texture, size)),
+            Texture::Ready(texture, size, detail) => Some((texture, size, detail)),
             _ => {
                 self.trouble = Some(Error::new("a picture is not available"));
                 None
@@ -486,9 +487,10 @@ impl Scene {
         }
     }
 
-    fn upload(&self, pixels: Result<Pixels>) -> Texture {
+    fn upload(&self, pixels: Result<Pixels>, detail: f32) -> Texture {
         let texture = pixels.and_then(|p| {
-            Ok(Texture::Ready(self.compositor.upload(p.width, p.height, &p.rgba)?, (p.width, p.height)))
+            let texture = self.compositor.upload(p.width, p.height, &p.rgba)?;
+            Ok(Texture::Ready(texture, (p.width, p.height), detail))
         });
         texture.unwrap_or_else(|e| {
             log(&format!("picture: {e}"));
@@ -500,7 +502,7 @@ impl Scene {
         let compositor = &self.compositor;
         self.stills.retain(|s| {
             let gone = unwanted(s);
-            if let (true, Texture::Ready(texture, _)) = (gone, &s.texture) {
+            if let (true, Texture::Ready(texture, ..)) = (gone, &s.texture) {
                 compositor.delete(*texture);
             }
             !gone

@@ -64,6 +64,7 @@ mod tests {
     use crate::edit::Command::*;
     use crate::model::{Kind, Project};
     use crate::testkit::*;
+    use crate::time::SAMPLE_RATE;
     use crate::transition::{Transition, TransitionKind};
 
     fn sample() -> Project {
@@ -106,6 +107,33 @@ mod tests {
         // A clip that follows on nothing cannot have one.
         p.tracks[1].clips.remove(0);
         assert!(damaged(&save(&p)));
+    }
+
+    /// Up to version 0.2.0 a full track took more, in files that then would not open again.
+    #[test]
+    fn projects_that_grew_past_a_day_open_again() {
+        let mut p = project(fps(30));
+        let hour = 3600 * SAMPLE_RATE;
+        let a = p.add_asset(Kind::Audio, 25 * 3600 * 1_000_000);
+        let t = p.add_track(Kind::Audio);
+        let long = p.put(a, t, 0);
+        let mut late = p.tracks[0].clips[0].clone();
+        (p.tracks[0].clips[0].len, late.id, late.start, late.len) =
+            (25 * hour, p.next_id, 30 * hour, 10 * hour);
+        p.next_id += 1;
+        let late = (p.tracks[0].clips.push(late), p.next_id - 1).1;
+
+        let mut back = load(&save(&p)).unwrap();
+        assert_eq!(back, p);
+        // What is out there can be shortened and brought back.
+        back.run(TrimEnd { clip: late, at: 39 * hour }).unwrap();
+        assert_eq!(back.span(late), (30 * hour, 9 * hour, 0));
+        back.run(TrimEnd { clip: long, at: hour }).unwrap();
+        back.run(MoveClip { clip: late, track: t, at: 2 * hour }).unwrap();
+        assert_eq!(back.span(late), (2 * hour, 9 * hour, 0));
+
+        p.tracks[0].clips[1].start = crate::edit::FAR_SAMPLE + 1;
+        assert!(matches!(load(&save(&p)), Err(LoadError::Damaged(_))));
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::composition::Composition;
-use crate::edit::MAX_SAMPLE;
+use crate::edit::{FAR_SAMPLE, MAX_SAMPLE};
 use crate::time::{FrameRate, SAMPLE_RATE};
 use crate::transition::Transition;
 
@@ -233,7 +233,7 @@ impl Project {
                 if clip.start < cursor {
                     return Err("clips overlap");
                 }
-                if clip.len < 1 || clip.len > MAX_SAMPLE || clip.start > MAX_SAMPLE {
+                if clip.len < 1 || clip.len > FAR_SAMPLE || clip.start > FAR_SAMPLE {
                     return Err("clip length out of range");
                 }
                 let source = self.source_len(clip);

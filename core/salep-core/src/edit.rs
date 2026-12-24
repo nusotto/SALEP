@@ -11,8 +11,12 @@ use crate::place::nearest_gap;
 use crate::time::{FrameRate, SAMPLE_RATE};
 use crate::transition::Transition;
 
-/// Nothing on the timeline goes past 24 hours.
+/// Editing puts nothing on the timeline past 24 hours.
 pub const MAX_SAMPLE: i64 = 24 * 3600 * SAMPLE_RATE;
+
+/// Up to version 0.2.0 clips could end up past that. This is far beyond where, and close enough
+/// for every calculation.
+pub const FAR_SAMPLE: i64 = 100 * MAX_SAMPLE;
 /// Length of a new still or title.
 const STILL_SAMPLES: i64 = 3 * SAMPLE_RATE;
 /// A nudge on a sample-accurate track moves one millisecond.
@@ -120,6 +124,8 @@ pub enum EditError {
     Incompatible,
     NotFound,
     OutsideClip,
+    /// The track has no room left for this.
+    Full,
     Invalid,
 }
 
@@ -130,6 +136,7 @@ impl EditError {
             EditError::Incompatible => "incompatible",
             EditError::NotFound => "notFound",
             EditError::OutsideClip => "outsideClip",
+            EditError::Full => "full",
             EditError::Invalid => "invalid",
         }
     }
@@ -207,7 +214,7 @@ fn change(p: &mut Project, command: Command) -> Result<Option<u32>> {
             let start = p.to_sample(track, track.clips[c].start);
             let step = if grid == Grid::Sample { NUDGE_SAMPLES } else { 1 };
             let want = (grid.nearest(p.rate(), start) + by.clamp(-1_000_000, 1_000_000) * step).max(0);
-            let landing = land(p, track, Some(clip), want, &track.clips[c]);
+            let landing = land(p, track, Some(clip), want, &track.clips[c])?;
             relocate(p, clip, t, landing);
             Ok(Some(clip))
         }
@@ -325,7 +332,7 @@ impl Grid {
 
     /// The grid line nearest to a sample.
     fn nearest(self, rate: FrameRate, at: i64) -> i64 {
-        let at = at.clamp(0, MAX_SAMPLE);
+        let at = at.clamp(0, FAR_SAMPLE);
         match self {
             Grid::Frame => rate.sample_to_frame_round(at),
             Grid::Sample => at,
@@ -396,7 +403,7 @@ fn insert(p: &mut Project, kind: Kind, content: Content, track: Option<u32>, at:
     let probe = Clip { id: 0, start: 0, len: 1, source_in: 0, content, placement, transition: None };
     let source = p.source_len(&probe);
     let still = rate.sample_to_frame_round(STILL_SAMPLES);
-    let mut clip = Clip { len: source.unwrap_or(still), ..probe };
+    let mut clip = Clip { len: source.unwrap_or(still).min(track_end(p, kind)), ..probe };
 
     let t = match track {
         Some(id) => {
@@ -411,7 +418,8 @@ fn insert(p: &mut Project, kind: Kind, content: Content, track: Option<u32>, at:
                 let want = Grid::of(p, track).nearest(rate, at);
                 track.kind == kind
                     && !track.locked
-                    && land(p, track, None, want, &clip).0 == from_grid(p, track, want)
+                    && land(p, track, None, want, &clip)
+                        .is_ok_and(|(start, _)| start == from_grid(p, track, want))
             });
             match free {
                 Some(t) => t,
@@ -432,7 +440,7 @@ fn insert(p: &mut Project, kind: Kind, content: Content, track: Option<u32>, at:
             clip.len = whole;
         }
     }
-    let (start, len) = land(p, track, None, grid.nearest(rate, at), &clip);
+    let (start, len) = land(p, track, None, grid.nearest(rate, at), &clip)?;
     clip.start = start;
     clip.len = len;
     clip.id = new_id(p);
@@ -472,19 +480,25 @@ fn land_move(p: &Project, clip: u32, track: u32, at: i64) -> Result<(usize, (i64
         return Err(EditError::Incompatible);
     }
     let want = Grid::of(p, target).nearest(p.rate(), at);
-    Ok((to, land(p, target, Some(clip), want, moving)))
+    Ok((to, land(p, target, Some(clip), want, moving)?))
+}
+
+/// Where a track of this kind ends, in its unit.
+fn track_end(p: &Project, kind: Kind) -> i64 {
+    if kind == Kind::Audio {
+        MAX_SAMPLE
+    } else {
+        p.rate().sample_to_frame_floor(MAX_SAMPLE)
+    }
 }
 
 /// Start and length of `clip`, in the unit of `track`, when dropped at grid line `want`.
-fn land(p: &Project, track: &Track, skip: Option<u32>, want: i64, clip: &Clip) -> (i64, i64) {
+fn land(p: &Project, track: &Track, skip: Option<u32>, want: i64, clip: &Clip) -> Result<(i64, i64)> {
     let rate = p.rate();
     let others = track.clips.iter().filter(|c| Some(c.id) != skip).map(|c| (c.start, c.end()));
-    if track.kind != Kind::Audio {
-        let max = rate.sample_to_frame_floor(MAX_SAMPLE);
-        return (nearest_gap(others, want, clip.len, max), clip.len);
-    }
-    if Grid::of(p, track) == Grid::Sample {
-        return (nearest_gap(others, want, clip.len, MAX_SAMPLE), clip.len);
+    if track.kind != Kind::Audio || Grid::of(p, track) == Grid::Sample {
+        let start = nearest_gap(others, want, clip.len, track_end(p, track.kind)).ok_or(EditError::Full)?;
+        return Ok((start, clip.len));
     }
     // Sound on the frame grid. The same number of frames spans one sample more or less depending
     // on where it starts (1601 or 1602 at 29.97), so place whole frames and derive the length.
@@ -492,13 +506,14 @@ fn land(p: &Project, track: &Track, skip: Option<u32>, want: i64, clip: &Clip) -
     let whole = nearest > 0 && (clip.len - rate.frame_to_sample(nearest)).abs() <= 1;
     let frames = if whole { nearest } else { rate.sample_to_frame_ceil(clip.len) };
     let others = others.map(|(s, e)| (rate.sample_to_frame_floor(s), rate.sample_to_frame_ceil(e)));
-    let first = nearest_gap(others, want, frames, rate.sample_to_frame_floor(MAX_SAMPLE));
+    let last = rate.sample_to_frame_floor(MAX_SAMPLE);
+    let first = nearest_gap(others, want, frames, last).ok_or(EditError::Full)?;
     let start = rate.frame_to_sample(first);
     if !whole {
-        return (start, clip.len);
+        return Ok((start, clip.len));
     }
     let left = p.source_len(clip).map_or(i64::MAX, |n| n - clip.source_in);
-    (start, (rate.frame_to_sample(first + frames) - start).min(left))
+    Ok((start, (rate.frame_to_sample(first + frames) - start).min(left)))
 }
 
 /// The new start or end of a clip, in the unit of its track, held back by the source, the
@@ -527,8 +542,7 @@ fn trimmed(p: &Project, t: usize, c: usize, edge: Edge, at: i64) -> i64 {
             }
         }
         Edge::End => {
-            let max =
-                if track.kind == Kind::Audio { MAX_SAMPLE } else { rate.sample_to_frame_floor(MAX_SAMPLE) };
+            let max = track_end(p, track.kind).max(clip.end());
             let next = track.clips.get(c + 1).map_or(max, |n| n.start);
             let high = source.map_or(next, |n| next.min(clip.start + n - clip.source_in)).max(clip.start + 1);
             if !snap_audio {
@@ -685,6 +699,54 @@ mod tests {
         // Left and right gaps are equally near only in distance; the nearer one wins.
         p.run(MoveClip { clip: first, track: t, at: p.at(62) }).unwrap();
         assert_eq!(p.clip(first).start, 20);
+    }
+
+    const HOUR: i64 = 3600 * SEC;
+
+    #[test]
+    fn a_full_track_takes_nothing_more() {
+        for kind in [Kind::Audio, Kind::Video] {
+            for quantize in [true, false] {
+                let mut p = project(ntsc());
+                p.run(SetQuantize { on: quantize }).unwrap();
+                let (full, other) = (p.add_track(kind), p.add_track(kind));
+                let a = p.add_asset(kind, 10 * HOUR);
+                p.put(a, full, 0);
+                p.put(a, full, MAX_SAMPLE / 24 * 10 + 10_000);
+                let clip = p.put(a, other, 0);
+                let before = p.clone();
+                // Only the last four hours are free.
+                assert_eq!(p.run(MoveClip { clip, track: full, at: MAX_SAMPLE }), Err(EditError::Full));
+                assert_eq!(resolve_move(&p, clip, full, MAX_SAMPLE), Err(EditError::Full));
+                let insert = InsertMedia { asset: a, track: Some(full), at: MAX_SAMPLE };
+                assert_eq!(p.run(insert), Err(EditError::Full));
+                assert_eq!(p, before, "{kind:?}, quantize {quantize}");
+            }
+        }
+    }
+
+    #[test]
+    fn without_room_on_a_track_new_media_gets_another() {
+        let mut p = project(fps(30));
+        let a = p.add_asset(Kind::Audio, 10 * HOUR);
+        // One after the other, the way the app adds several files.
+        for clips in 1..=5 {
+            let at = p.tracks.iter().flat_map(|t| &t.clips).map(Clip::end).max().unwrap_or(0);
+            p.run(InsertMedia { asset: a, track: None, at }).unwrap();
+            assert_eq!(p.tracks.iter().map(|t| t.clips.len()).sum::<usize>(), clips);
+            assert!(p.tracks.iter().flat_map(|t| &t.clips).all(|c| c.end() <= MAX_SAMPLE));
+        }
+    }
+
+    #[test]
+    fn a_file_of_more_than_a_day_is_cut_to_one() {
+        for kind in [Kind::Audio, Kind::Video] {
+            let mut p = project(ntsc());
+            let a = p.add_asset(kind, 25 * HOUR);
+            let clip = p.run(InsertMedia { asset: a, track: None, at: p.at(100) }).unwrap().unwrap();
+            let end = p.to_sample(&p.tracks[0], p.clip(clip).end());
+            assert!((MAX_SAMPLE - 1602..=MAX_SAMPLE).contains(&end), "{kind:?} ends at {end}");
+        }
     }
 
     #[test]

@@ -73,7 +73,7 @@ private val boxColors = listOf(
 @Composable
 fun TextPanel(vm: EditorViewModel, view: ProjectView, clip: ClipView, style: TextStyle, modifier: Modifier = Modifier) {
     // The field may be blank for a moment; the project keeps the last real words meanwhile.
-    var typed by remember(clip.id) { mutableStateOf(style.text) }
+    var typed by remember(clip.id, vm.restored) { mutableStateOf(vm.selectedClip?.style?.text ?: style.text) }
     fun change(edit: TextStyle.() -> TextStyle) = vm.setText(style.copy(text = typed).edit())
 
     Column(

@@ -47,8 +47,10 @@ import app.salep.editor.media.PreviewEngine
 import app.salep.editor.ui.editor.EditorScreen
 import app.salep.editor.ui.editor.EditorViewModel
 import app.salep.editor.ui.theme.SalepTheme
+import java.io.IOException
 import java.time.Duration
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -84,8 +86,8 @@ class EditorScreenTest {
 
     private fun trackWith(kind: Kind): Int = insert(media(kind)).let { view.trackOf(it)!!.id }
 
-    private fun show(library: MediaLibrary = Shelf()) {
-        vm = EditorViewModel(session, engine, library, save = { saved = it })
+    private fun show(library: MediaLibrary = Shelf(), save: (String) -> Unit = { saved = it }) {
+        vm = EditorViewModel(session, engine, library, save)
         compose.setContent { SalepTheme { EditorScreen(vm, onBack = {}) } }
         compose.waitForIdle()
     }
@@ -730,6 +732,41 @@ class EditorScreenTest {
     }
 
     @Test
+    fun `undoing while a title is edited brings its words back for good`() {
+        val title = session.apply(Command.InsertText(TextStyle("Bir"), null, 0))!!
+        show()
+        compose.runOnIdle {
+            vm.select(title)
+            vm.editText()
+        }
+        val field = compose.onNodeWithTag("text field")
+        field.performTextReplacement("İki")
+        compose.onNodeWithContentDescription("Geri al").performClick()
+        field.assert(hasText("Bir"))
+        compose.onNodeWithContentDescription("Yinele").performClick()
+        field.assert(hasText("İki"))
+        // The project keeps the last words while there are none.
+        field.performTextClearance()
+        compose.onNodeWithContentDescription("Geri al").performClick()
+        field.assert(hasText("Bir"))
+        compose.onNodeWithContentDescription("Kalın").performClick()
+        view.clip(title)!!.style!!.let { assertEquals("Bir" to true, it.text to it.bold) }
+    }
+
+    @Test
+    fun `a track without room says so`() {
+        val hours = 3600 * 1_000_000L
+        val sound = session.apply(Command.AddAsset(Asset(kind = Kind.Audio, uri = "content://long", name = "l", durationUs = 13 * hours)))!!
+        val (first, second) = insert(sound) to insert(sound)
+        show()
+        val track = view.trackOf(first)!!.id
+        assertNotEquals(track, view.trackOf(second)!!.id)
+        compose.runOnIdle { vm.run(Command.MoveClip(second, track, 0)) }
+        compose.onNodeWithText("24 saat", substring = true).assertIsDisplayed()
+        assertNotEquals(track, view.trackOf(second)!!.id)
+    }
+
+    @Test
     fun `a clip whose file is gone says so`() {
         val id = insert(media(Kind.Video, uri = "content://gone"))
         show(Shelf(gone = setOf("content://gone")))
@@ -752,6 +789,24 @@ class EditorScreenTest {
         compose.onNodeWithContentDescription("Metin ekle").performClick()
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
         assertTrue(saved!!.contains("\"tracks\":[{"))
+    }
+
+    @Test
+    fun `what cannot be saved is said, kept and tried again`() {
+        var full = true
+        show(save = { if (full) throw IOException("No space left on device") else saved = it })
+        compose.onNodeWithContentDescription("Metin ekle").performClick()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+        // Also while the title is being typed.
+        compose.onNodeWithTag("text field").assertExists()
+        compose.onNodeWithText("Proje kaydedilemedi", substring = true).assertIsDisplayed()
+        assertFalse(compose.runOnIdle { vm.pauseAndSave() })
+        full = false
+        assertTrue(compose.runOnIdle { vm.pauseAndSave() })
+        assertTrue(saved!!.contains("\"tracks\":[{"))
+        // Nothing is left to write.
+        full = true
+        assertTrue(compose.runOnIdle { vm.pauseAndSave() })
     }
 
     private companion object {

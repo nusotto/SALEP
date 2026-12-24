@@ -14,7 +14,7 @@ use salep_media::preview::Preview;
 use salep_media::probe::probe;
 use salep_media::quality::video_bitrate;
 use salep_media::window::Window;
-use salep_media::{Host, Pixels};
+use salep_media::{Host, Lettering, Pixels};
 use serde_json::json;
 
 use crate::editor::editor;
@@ -55,20 +55,25 @@ impl Host for JavaHost {
         })
     }
 
-    fn text(&self, style: &TextStyle, canvas: (u32, u32), scale: u32) -> Option<Pixels> {
+    fn text(&self, style: &TextStyle, canvas: (u32, u32), scale: u32) -> Option<Lettering> {
         let style = serde_json::to_string(style).ok()?;
         self.call(|env| {
             let style = env.new_string(style)?;
             let numbers = [canvas.0, canvas.1, scale].map(|n| JValue::Int(n as jint));
-            let bitmap = env
+            let drawn = env
                 .call_method(
                     &self.object,
                     "rasterizeText",
-                    "(Ljava/lang/String;III)Landroid/graphics/Bitmap;",
+                    "(Ljava/lang/String;III)Lapp/salep/editor/media/DrawnText;",
                     &[(&style).into(), numbers[0], numbers[1], numbers[2]],
                 )?
                 .l()?;
-            Ok(if bitmap.is_null() { None } else { pixels(env, &bitmap) })
+            if drawn.is_null() {
+                return Ok(None);
+            }
+            let bitmap = env.get_field(&drawn, "bitmap", "Landroid/graphics/Bitmap;")?.l()?;
+            let detail = env.get_field(&drawn, "detail", "F")?.f()?;
+            Ok(pixels(env, &bitmap).map(|pixels| Lettering { pixels, detail }))
         })
     }
 }

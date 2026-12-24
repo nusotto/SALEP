@@ -114,7 +114,8 @@ private fun Workbench(vm: EditorViewModel, view: ProjectView, modifier: Modifier
     val cut = view.clip(vm.editedCut)?.cut
     Column(modifier) {
         if (vm.editingText && clip != null && style != null) {
-            TextPanel(vm, view, clip, style)
+            TextPanel(vm, view, clip, style, Modifier.weight(1f))
+            NoticeStrip(vm)
         } else if (cut != null) {
             TransitionPanel(vm, view, cut, Modifier.weight(1f))
             NoticeStrip(vm)

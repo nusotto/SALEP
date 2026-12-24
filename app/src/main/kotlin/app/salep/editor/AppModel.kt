@@ -1,6 +1,7 @@
 package app.salep.editor
 
 import android.app.Application
+import android.content.Context
 import androidx.annotation.StringRes
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -21,6 +22,7 @@ import app.salep.editor.media.ExportState
 import app.salep.editor.media.Exporter
 import app.salep.editor.media.FileGrants
 import app.salep.editor.media.NativeEngine
+import app.salep.editor.media.PreviewEngine
 import app.salep.editor.ui.editor.EditorViewModel
 import app.salep.editor.ui.home.NewProject
 import java.io.File
@@ -30,7 +32,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Which screen is open, and the project on it. */
-class AppModel(app: Application, private val saved: SavedStateHandle) : AndroidViewModel(app) {
+class AppModel @JvmOverloads constructor(
+    app: Application,
+    private val saved: SavedStateHandle,
+    private val newEngine: (Context) -> PreviewEngine = ::NativeEngine,
+) : AndroidViewModel(app) {
     private val store = ProjectStore(File(app.filesDir, "projects"))
 
     private val grants = FileGrants(app.contentResolver)
@@ -44,9 +50,12 @@ class AppModel(app: Application, private val saved: SavedStateHandle) : AndroidV
     var editor by mutableStateOf<EditorViewModel?>(null)
         private set
 
-    /** Why a project did not open. */
+    /** Why a project did not open, or was not made. */
     @get:StringRes
     var problem by mutableStateOf<Int?>(null)
+
+    /** Whether the open project is about to be closed with changes that could not be saved. */
+    var leaving by mutableStateOf(false)
 
     init {
         refresh()
@@ -56,10 +65,16 @@ class AppModel(app: Application, private val saved: SavedStateHandle) : AndroidV
     }
 
     fun create(new: NewProject) {
-        creating = false
         val id = store.newId()
         val session = EditorSession.create(new.name, new.width, new.height, new.rate)
-        store.write(id, session.save())
+        try {
+            store.write(id, session.save())
+        } catch (_: IOException) {
+            session.close()
+            problem = R.string.save_failed
+            return
+        }
+        creating = false
         show(id, session)
     }
 
@@ -76,8 +91,14 @@ class AppModel(app: Application, private val saved: SavedStateHandle) : AndroidV
         show(id, session)
     }
 
+    /** Closes the project, unless changes would be lost that way. */
     fun close() {
-        editor?.pauseAndSave()
+        if (editor?.pauseAndSave() == false) leaving = true else leave()
+    }
+
+    /** Closes the project, whatever becomes of its last changes. */
+    fun leave() {
+        leaving = false
         editor = null
         saved.remove<String>(OPEN)
         refresh()
@@ -111,7 +132,7 @@ class AppModel(app: Application, private val saved: SavedStateHandle) : AndroidV
         val app = getApplication<Application>()
         val factory = viewModelFactory {
             initializer {
-                EditorViewModel(session, NativeEngine(app), DeviceLibrary(app)) { text -> store.write(id, text) }
+                EditorViewModel(session, newEngine(app), DeviceLibrary(app)) { text -> store.write(id, text) }
             }
         }
         open.clear()
