@@ -127,19 +127,20 @@ void pose(float t, inout vec3 middle, inout mat3 turn, inout float size) {
 pub const PAGE: &str = "
 void main() {
     const float ROLL = 0.11;
+    float t = min(at / 0.97, 1.0);
     vec2 q = (uv - 0.5) * vec2(ratio, 1.0);
     vec2 half_side = 0.5 * vec2(ratio, 1.0);
     vec2 w = vec2(fwidth(uv.y));
     vec2 way = normalize(vec2(1.0, 0.55));
     float corner = dot(half_side, way);
     // The sheet lies flat up to here, and from here on it goes up, over and back.
-    float lifted = mix(corner, -corner - 1.05 * ROLL, at * (0.85 + 0.15 * at));
+    float lifted = mix(corner, -corner - 1.05 * ROLL, t * (0.85 + 0.15 * t));
     float s = dot(q, way) - lifted;
     float x = clamp(s / ROLL, 0.0, 1.0);
     float there = 1.0 - smoothstep(0.0, w.x, s - ROLL);
     vec2 low = q + way * (ROLL * asin(x) - max(s, 0.0));
     vec2 high = q + way * (ROLL * (PI - asin(x)) - min(s, 0.0) - s);
-    float started = min(12.0 * min(at, 1.0 - at), 1.0);
+    float started = min(12.0 * min(t, 1.0 - t), 1.0);
 
     vec4 c = after(uv);
     c.rgb *= 1.0 - 0.45 * started * exp(-max(s - ROLL, 0.0) / 0.09);
@@ -151,7 +152,7 @@ void main() {
     c = mix(c, face + c * (1.0 - face.a), front);
     float back = there * covered(high, -half_side, half_side, w);
     vec4 turned = paper(high / vec2(ratio, 1.0) + 0.5);
-    turned.rgb *= 1.0 - 0.3 * x * x - 0.1 * smoothstep(0.35, 0.0, abs(s) / ROLL);
+    turned.rgb *= 1.0 - 0.3 * x * x - 0.1 * (1.0 - smoothstep(0.0, 0.35, abs(s) / ROLL));
     color = mix(c, turned + c * (1.0 - turned.a), back);
 }";
 

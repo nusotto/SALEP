@@ -223,7 +223,7 @@ void main() {
     float t = clamp((at - 0.5 * wait) / 0.5, 0.0, 1.0);
     float down = t * sqrt(t);
     vec4 old = before(vec2(uv.x, uv.y - down));
-    float rim = 0.35 * smoothstep(0.06, 0.0, uv.y - down) * step(1e-4, down);
+    float rim = 0.35 * (1.0 - smoothstep(0.0, 0.06, uv.y - down)) * step(1e-4, down);
     color = uv.y < down ? after(uv) : vec4(old.rgb * (1.0 - rim), old.a);
 }";
 
@@ -310,23 +310,28 @@ mod tests {
 
     impl Pair {
         fn new() -> Self {
-            let stage = Stage::new(SIZE);
+            Self::of(SIZE)
+        }
+
+        fn of(size: (u32, u32)) -> Self {
+            let stage = Stage::new(size);
             let grid = |colour: fn(u32, u32) -> [u8; 4]| {
                 let pixels: Vec<_> =
-                    (0..SIZE.1).flat_map(|y| (0..SIZE.0).map(move |x| colour(x, y))).collect();
-                stage.picture(SIZE.0, SIZE.1, &pixels)
+                    (0..size.1).flat_map(|y| (0..size.0).map(move |x| colour(x, y))).collect();
+                stage.picture(size.0, size.1, &pixels)
             };
             let old = grid(|x, y| [255, (x * 2) as u8, (y * 2) as u8, 255]);
-            let new = grid(|x, y| [0, 255 - (x * 2) as u8, 100 + (y * 2) as u8, 255]);
+            let new = grid(|x, y| [0, 255 - (x * 2) as u8, 100 + (y * 2).min(155) as u8, 255]);
             Self { stage, old, new }
         }
 
         fn whole(&self, texture: glow::Texture) -> Option<DrawItem> {
-            Some(item(texture, quad(0.0, 0.0, SIZE.0 as f32, SIZE.1 as f32)))
+            let (w, h) = self.stage.size;
+            Some(item(texture, quad(0.0, 0.0, w as f32, h as f32)))
         }
 
         fn show(&self, picture: Picture) -> Vec<[u8; 4]> {
-            self.stage.compositor.draw(SIZE, SIZE, 0xFFFF_00FF, &[picture]);
+            self.stage.compositor.draw(self.stage.size, self.stage.size, 0xFFFF_00FF, &[picture]);
             self.stage.all()
         }
 
@@ -459,6 +464,16 @@ mod tests {
             assert!(in_place(0.03) < 0.2, "{kind:?} starts with a jump");
             assert!(in_place(0.45) > 0.1, "{kind:?} hides the new picture");
             assert!(in_place(0.97) > 0.85, "{kind:?} is not gone in time");
+        }
+    }
+
+    #[test]
+    fn things_are_gone_before_the_end_on_any_canvas() {
+        for size in [(54, 96), (72, 72), (96, 54), (126, 54)] {
+            let pair = Pair::of(size);
+            let new = pair.plain(pair.new);
+            let late = THINGS.map(|kind| (kind, difference(&pair.at(kind, 0.985), &new)));
+            assert!(late.iter().all(|(_, left)| *left < 0.02), "on {size:?} there is left: {late:?}");
         }
     }
 
