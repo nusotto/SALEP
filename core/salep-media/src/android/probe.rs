@@ -5,7 +5,7 @@ use std::os::fd::OwnedFd;
 use salep_core::model::Kind;
 
 use super::still;
-use super::sys::Extractor;
+use super::sys::{Codec, Extractor};
 use crate::{Error, Result};
 
 pub struct Found {
@@ -23,7 +23,9 @@ pub fn probe(file: OwnedFd, picture: bool) -> Result<Found> {
         return Ok(Found { kind: Kind::Image, duration_us: 0, width, height, rotation: 0, has_audio: false });
     }
     let tracks = Extractor::open(file)?.tracks();
-    let find = |kind: &str| tracks.iter().find(|t| t.mime().starts_with(kind));
+    // What the device cannot decode might as well not be there.
+    let find =
+        |kind: &str| tracks.iter().find(|t| t.mime().starts_with(kind)).filter(|t| Codec::decodes(&t.mime()));
     let sound = find("audio/");
     let track = find("video/").or(sound).ok_or(Error::new("neither picture nor sound"))?;
     let duration_us = track.long(c"durationUs").filter(|us| *us > 0).ok_or(Error::new("unknown length"))?;

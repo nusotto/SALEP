@@ -41,6 +41,7 @@
     <string name="export_failed">Cihazda yeterli boş yer olduğundan emin olup yeniden dene.</string>
     <string name="export_too_big">Bu cihaz bu boyutta video oluşturamıyor. Daha düşük çözünürlüklü bir projeyle dene.</string>
     <string name="export_missing">Bazı dosyalar bulunamıyor. Kliplerini sil ya da dosyaları yerine koy, sonra yeniden dışa aktar.</string>
+    <string name="export_unreadable">Bir klibin dosyası okunamadı. Klibi silip ya da yeniden ekleyip tekrar dışa aktar.</string>
     <string name="export_channel">Video çıktısı</string>
     <string name="share">Paylaş</string>
     <string name="watch">İzle</string>

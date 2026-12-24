@@ -160,6 +160,11 @@ impl Codec {
         Ok(codec)
     }
 
+    /// Whether this device has a decoder for the format at all.
+    pub fn decodes(mime: &str) -> bool {
+        Self::create(ndk::AMediaCodec_createDecoderByType, mime).is_ok()
+    }
+
     /// Not started yet, so that an input surface can be made first.
     pub fn encoder(format: &Format, name: Option<&str>) -> Result<Self> {
         let codec = match name {
@@ -258,18 +263,29 @@ pub struct Feed {
     // The codec goes first, as it may still be reading.
     pub codec: Codec,
     extractor: Extractor,
+    /// Nothing has been fed since the start.
+    untouched: Cell<bool>,
     all_read: Cell<bool>,
     ended: Cell<bool>,
 }
 
 impl Feed {
     pub fn new(extractor: Extractor, codec: Codec) -> Self {
-        Self { codec, extractor, all_read: Cell::new(false), ended: Cell::new(false) }
+        Self {
+            codec,
+            extractor,
+            untouched: Cell::new(true),
+            all_read: Cell::new(false),
+            ended: Cell::new(false),
+        }
     }
 
     /// Continues from the last place before `us` that can be decoded on its own.
     pub fn seek(&self, us: i64) -> Result<()> {
-        check("flush", unsafe { ndk::AMediaCodec_flush(self.codec.as_ptr()) })?;
+        // Flushing a decoder before its first output may cost it the headers it was started with.
+        if !self.untouched.get() {
+            check("flush", unsafe { ndk::AMediaCodec_flush(self.codec.as_ptr()) })?;
+        }
         self.extractor.seek(us.max(0))?;
         self.all_read.set(false);
         self.ended.set(false);
@@ -280,6 +296,7 @@ impl Feed {
     pub fn next(&self) -> Result<Option<(usize, BufferInfo)>> {
         const PATIENCE: Duration = Duration::from_secs(5);
         let since = Instant::now();
+        self.untouched.set(false);
         while !self.ended.get() {
             while !self.all_read.get() && self.codec.input(0, |buffer| self.read(buffer))? {}
             if let Output::Buffer(index, info) = self.codec.output(5_000)? {

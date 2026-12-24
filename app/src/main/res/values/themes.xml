@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ground">#121211</color>
+    <color name="ground">#242524</color>
 
     <style name="Theme.Salep" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/ground</item>

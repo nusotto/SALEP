@@ -110,6 +110,8 @@ pub struct Scene {
     stills: Vec<Still>,
     /// Counts drawn frames, to tell what has not been needed for longest.
     now: u64,
+    /// What went wrong with a clip that should be in the picture.
+    trouble: Option<Error>,
     bridge: Bridge,
     compositor: Compositor,
     gpu: Gpu,
@@ -123,6 +125,7 @@ impl Scene {
             videos: Vec::new(),
             stills: Vec::new(),
             now: 0,
+            trouble: None,
             bridge: Bridge::new(&gpu)?,
             compositor: Compositor::new(gpu.gl().clone())?,
             gpu,
@@ -150,6 +153,16 @@ impl Scene {
     }
 
     // --- What ---
+
+    /// Why the last frame was drawn without a clip that belongs in it.
+    pub fn trouble(&mut self) -> Option<Error> {
+        self.trouble.take()
+    }
+
+    fn report(&mut self, clip: u32, e: Error) {
+        log(&format!("clip {clip}: {e}"));
+        self.trouble = Some(e);
+    }
 
     /// Draws a project frame, waiting for whatever is not decoded yet.
     pub fn draw(&mut self, p: &Project, frame: i64, viewport: (u32, u32)) {
@@ -227,7 +240,10 @@ impl Scene {
                 let i = self.video(p, *asset, layer.clip, *target_us, on_screen)?;
                 let v = &self.videos[i];
                 let Decoder::Ready(decoder) = &v.decoder else { return None };
-                let shown = v.shown.as_ref()?;
+                let Some(shown) = &v.shown else {
+                    self.trouble = Some(Error::new("a video without pictures"));
+                    return None;
+                };
                 let (l, t, r, b) = shown.crop;
                 let size = ((r - l) as u32, (b - t) as u32);
                 Some(DrawItem {
@@ -275,7 +291,7 @@ impl Scene {
             .or_else(|| self.load_video(p, asset, clip, target_us, on_screen))?;
         let v = &mut self.videos[i];
         (v.clip, v.used) = (clip, self.now);
-        let mut arrived = None;
+        let (mut arrived, mut trouble) = (None, None);
         if let Decoder::Loading(loading) = &v.decoder {
             v.decoder = match loading.recv().unwrap_or_else(|_| Err(Error::new("loading broke off"))) {
                 Ok((decoder, image)) => {
@@ -283,7 +299,7 @@ impl Scene {
                     Decoder::Ready(decoder)
                 }
                 Err(e) => {
-                    log(&format!("clip {clip}: {e}"));
+                    trouble = Some(e);
                     Decoder::Failed
                 }
             };
@@ -293,15 +309,16 @@ impl Scene {
                 Ok(Some(image)) => arrived = Some(image),
                 Ok(None) => {}
                 Err(e) => {
-                    log(&format!("clip {clip}: {e}"));
+                    trouble = Some(e);
                     v.decoder = Decoder::Failed;
                 }
             }
         }
         if let Some(image) = arrived {
-            if let Err(e) = self.put_on_screen(i, image) {
-                log(&format!("clip {clip}: {e}"));
-            }
+            trouble = self.put_on_screen(i, image).err();
+        }
+        if let Some(e) = trouble {
+            self.report(clip, e);
         }
         Some(i)
     }
@@ -321,7 +338,7 @@ impl Scene {
         target_us: i64,
         busy: &[u32],
     ) -> Option<usize> {
-        let texture = self.compositor.external().ok()?;
+        let texture = self.compositor.external().map_err(|e| self.report(clip, e)).ok()?;
         while self.videos.len() >= MAX_VIDEOS {
             let idle = self.videos.iter().filter(|v| !busy.contains(&v.clip));
             let Some(used) = idle.map(|v| v.used).min() else { break };
@@ -437,7 +454,10 @@ impl Scene {
         }
         match self.stills[i].texture {
             Texture::Ready(texture, size) => Some((texture, size)),
-            _ => None,
+            _ => {
+                self.trouble = Some(Error::new("a picture is not available"));
+                None
+            }
         }
     }
 

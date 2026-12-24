@@ -4,7 +4,7 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::sync::Arc;
 
 use jni::objects::{GlobalRef, JObject, JString, JValue};
-use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE};
+use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::{JNIEnv, JavaVM};
 use salep_core::model::TextStyle;
 use salep_core::store;
@@ -274,7 +274,9 @@ extern "system" fn Java_app_salep_editor_media_NativeMedia_export(
                 .unwrap_or(false)
         });
         match outcome {
-            Ok(outcome) => Ok((outcome == Outcome::Finished).into()),
+            Ok(Outcome::Finished) => Ok(JNI_TRUE),
+            Ok(Outcome::Cancelled) => Ok(JNI_FALSE),
+            Ok(Outcome::Unreadable) => Err(Thrown::new("java/io/FileNotFoundException", "a clip")),
             Err(e) => Err(Thrown::new(FAILED, e.to_string())),
         }
     })

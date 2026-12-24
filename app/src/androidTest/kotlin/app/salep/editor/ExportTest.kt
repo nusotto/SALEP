@@ -10,7 +10,9 @@ import app.salep.editor.core.Kind
 import app.salep.editor.core.Placement
 import app.salep.editor.core.TextStyle
 import java.io.File
+import java.io.FileNotFoundException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -88,6 +90,16 @@ class ExportTest {
         check("beside the pictures", Color.BLACK, 20, 180)
         val row = (270..370).map { picture.getPixel(it, 180) }
         assertTrue("white letters on a black box", row.any { near(Color.WHITE, it) } && row.any { near(Color.BLACK, it) })
+    }
+
+    @Test
+    fun aFileThatIsGoneStopsTheFilm() {
+        for (name in listOf("counter.mp4", "photo.jpg", "click.flac")) {
+            val p = project(320, 180, FrameRate(30, 1))
+            p.put(name, 0)
+            File(context.cacheDir, name).delete()
+            assertThrows(name, FileNotFoundException::class.java) { p.export() }
+        }
     }
 
     private fun assertEquals(what: String, expected: Long, actual: Long, slack: Long) =

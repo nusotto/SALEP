@@ -77,8 +77,12 @@ impl Preview {
     }
 
     pub fn play(&self) {
-        // Without graphics there is no thread to listen, and nothing to play along with.
-        self.state.playing.store(self.messages.send(Message::Play).is_ok(), Ordering::Relaxed);
+        // Set before asking, or it could cover up an answer that came back at once.
+        self.state.playing.store(true, Ordering::Relaxed);
+        if self.messages.send(Message::Play).is_err() {
+            // Without graphics there is no thread to listen, and nothing to play along with.
+            self.state.playing.store(false, Ordering::Relaxed);
+        }
     }
 
     pub fn pause(&self) {

@@ -30,6 +30,8 @@ pub struct Settings<'a> {
 pub enum Outcome {
     Finished,
     Cancelled,
+    /// A clip could not be read. A film without it would not be the one that was asked for.
+    Unreadable,
 }
 
 /// Renders the whole project into `file`. `progress` gets the number of finished frames and
@@ -74,6 +76,10 @@ pub fn export(
         });
         if let Err(e) = step {
             result = Err(e);
+            break;
+        }
+        if scene.trouble().or_else(|| sound.as_mut()?.sounds.trouble()).is_some() {
+            result = Ok(Outcome::Unreadable);
             break;
         }
     }

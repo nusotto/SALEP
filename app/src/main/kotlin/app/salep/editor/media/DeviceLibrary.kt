@@ -20,7 +20,9 @@ class DeviceLibrary(context: Context) : MediaLibrary {
         runCatching { resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         runCatching {
             val picture = resolver.getType(uri).orEmpty().startsWith("image/")
-            val found = NativeMedia.probe(host.openFd(uri.toString()), picture)
+            fun look(picture: Boolean) = NativeMedia.probe(host.openFd(uri.toString()), picture)
+            // Not every app knows what it hands over, so the type only decides what to try first.
+            val found = runCatching { look(picture) }.getOrElse { look(!picture) }
             CoreJson.decodeFromString<Asset>(found).copy(uri = uri.toString(), name = nameOf(uri))
         }.getOrNull()
     }

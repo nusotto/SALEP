@@ -12,6 +12,7 @@ import android.util.Log
 import androidx.annotation.StringRes
 import app.salep.editor.R
 import app.salep.editor.core.ProjectView
+import java.io.FileNotFoundException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -64,6 +65,8 @@ object Exporter {
         val job = job.also { job = null } ?: return
         current.value = try {
             write(context, job, onProgress)
+        } catch (_: FileNotFoundException) {
+            ExportState.Failed(R.string.export_unreadable)
         } catch (e: Exception) {
             Log.w("Salep", "Export failed", e)
             ExportState.Failed(R.string.export_failed)

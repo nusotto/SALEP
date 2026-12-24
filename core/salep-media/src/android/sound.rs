@@ -154,20 +154,32 @@ pub struct Sounds {
     score: Arc<Score>,
     slots: Vec<Slot>,
     now: u64,
+    /// What went wrong with a clip that should be heard.
+    trouble: Option<Error>,
 }
 
 impl Sounds {
     pub fn new(host: Arc<dyn Host>, score: Arc<Score>) -> Self {
-        Self { host, score, slots: Vec::new(), now: 0 }
+        Self { host, score, slots: Vec::new(), now: 0, trouble: None }
     }
 
     pub fn score(&self) -> Arc<Score> {
         self.score.clone()
     }
 
+    /// Why a clip was left out since the last question.
+    pub fn trouble(&mut self) -> Option<Error> {
+        self.trouble.take()
+    }
+
     pub fn set_score(&mut self, score: Arc<Score>) {
         self.slots.retain(|s| s.reader.is_some() && score.segments.iter().any(|g| g.asset == s.asset));
         self.score = score;
+    }
+
+    fn report(&mut self, clip: u32, e: Error) {
+        log(&format!("sound of clip {clip}: {e}"));
+        self.trouble = Some(e);
     }
 
     fn slot(&mut self, segment: &Segment, from: i64) -> usize {
@@ -187,11 +199,9 @@ impl Sounds {
             let uri = self.score.uris.iter().find(|(id, _)| *id == segment.asset).map(|(_, uri)| uri);
             let file = uri.and_then(|uri| self.host.open(uri)).ok_or(Error::new("the file cannot be opened"));
             let reader = file.and_then(Reader::open);
-            if let Err(e) = &reader {
-                log(&format!("sound of clip {}: {e}", segment.clip));
-            }
+            let reader = reader.map_err(|e| self.report(segment.clip, e)).ok();
             let (asset, clip) = (segment.asset, segment.clip);
-            self.slots.push(Slot { asset, clip, reader: reader.ok(), used: 0 });
+            self.slots.push(Slot { asset, clip, reader, used: 0 });
             self.slots.len() - 1
         })
     }
@@ -205,8 +215,8 @@ impl SoundSource for Sounds {
         (slot.clip, slot.used) = (segment.clip, self.now);
         if let Some(reader) = &mut slot.reader {
             if let Err(e) = reader.read(from, out) {
-                log(&format!("sound of clip {}: {e}", segment.clip));
                 slot.reader = None;
+                self.report(segment.clip, e);
             }
         }
     }

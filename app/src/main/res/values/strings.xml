@@ -43,6 +43,7 @@
     <string name="export_failed">Check that there is enough free space on the device and try again.</string>
     <string name="export_too_big">This device cannot make a video of this size. Start a project with a lower resolution.</string>
     <string name="export_missing">Some files are missing. Delete their clips or put the files back, then export again.</string>
+    <string name="export_unreadable">The file of a clip could not be read. Delete the clip or add it again, then export once more.</string>
     <string name="export_channel">Video export</string>
     <string name="share">Share</string>
     <string name="watch">Watch</string>
