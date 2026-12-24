@@ -81,6 +81,17 @@ class EditorViewModel(
         engine.seek(playhead)
     }
 
+    /**
+     * Moves the playhead to the frame under a finger, [x] pixels from the left of the lanes, or to
+     * a cut beside it. Returns whether it was a cut.
+     */
+    fun goTo(x: Float): Boolean {
+        val sample = timeline.sampleAt(x)
+        val cut = timeline.cutNear(sample, view)
+        timeline.glide { seek(if (cut != null) view.rate.sampleToFrame(cut) else view.rate.frameUnder(sample)) }
+        return cut != null
+    }
+
     fun togglePlay() {
         if (playing) {
             // Seeking to where it got to keeps picture and playhead on the same frame.

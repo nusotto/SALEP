@@ -20,6 +20,9 @@ data class FrameRate(val num: Int, val den: Int) {
     /** The frame that starts nearest to [sample]. */
     fun sampleToFrame(sample: Long): Long = NativeCore.sampleToFrame(num, den, sample)
 
+    /** The frame that is on the screen at [sample]. */
+    fun frameUnder(sample: Long): Long = sampleToFrame(sample).let { if (frameToSample(it) > sample) it - 1 else it }
+
     /** `MM:SS:FF`, with hours in front once there are any. Fractional rates count without drops. */
     fun timecode(frame: Long): String {
         val perSecond = (num + den - 1) / den

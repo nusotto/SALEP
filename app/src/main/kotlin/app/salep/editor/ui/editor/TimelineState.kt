@@ -8,7 +8,9 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.salep.editor.core.ClipView
+import app.salep.editor.core.ProjectView
 import app.salep.editor.core.SAMPLE_RATE
+import kotlin.math.abs
 import kotlin.math.roundToLong
 
 /** A clip under the finger. Nothing changes in the project until it is let go. */
@@ -30,7 +32,8 @@ data class TrackDrag(val from: Int, val to: Int)
 
 /**
  * What the timeline shows. Time stays in whole samples; only the last step to pixels divides.
- * [originSample] sits under the playhead line in the middle.
+ * [originSample] is where the playhead is. It sits under the line in the middle, except for the
+ * moment that the picture takes to follow a tap.
  */
 @Stable
 class TimelineState {
@@ -38,10 +41,23 @@ class TimelineState {
     var samplesPerPx by mutableLongStateOf(250L)
         private set
     var width by mutableIntStateOf(0)
+
+    /** How close to a cut a finger has to come to land on it, in pixels. */
+    var reach = 0f
     var clipDrag by mutableStateOf<ClipDrag?>(null)
     var trim by mutableStateOf<ClipTrim?>(null)
     var trackDrag by mutableStateOf<TrackDrag?>(null)
     var trackDragOffset by mutableFloatStateOf(0f)
+
+    /** How far the picture still has to go to [originSample]. */
+    var lag by mutableLongStateOf(0L)
+
+    /** Counts the taps, each of which sets off the picture anew. */
+    var glides by mutableIntStateOf(0)
+        private set
+
+    /** What is in the middle of the picture right now. */
+    val shownSample: Long get() = originSample - lag
 
     /** Where the dragging finger is, from the left of the lanes. */
     var fingerX = 0f
@@ -59,9 +75,30 @@ class TimelineState {
     }
 
     /** Left edge of [sample] in pixels. Neighbours that share a sample share the pixel. */
-    fun x(sample: Long): Long = width / 2 + Math.floorDiv(sample - originSample, samplesPerPx)
+    fun x(sample: Long): Long = width / 2 + Math.floorDiv(sample - shownSample, samplesPerPx)
+
+    fun sampleAt(x: Float): Long = shownSample + samples(x - width / 2)
+
+    /** Lets [move] change the playhead, and the picture follow from where it is now. */
+    fun glide(move: () -> Unit) {
+        val shown = shownSample
+        move()
+        lag = originSample - shown
+        glides++
+    }
 
     fun samples(px: Float): Long = (px * samplesPerPx).roundToLong()
+
+    /**
+     * The start or end of a clip within [reach] of [sample]. None once frames are wider than that,
+     * because then each of them is easy enough to hit.
+     */
+    fun cutNear(sample: Long, view: ProjectView): Long? {
+        val reach = samples(reach)
+        if (view.rate.frameToSample(1) >= reach) return null
+        return view.tracks.flatMap { it.clips }.flatMap { listOf(it.startSample, it.endSample) }
+            .minByOrNull { abs(it - sample) }?.takeIf { abs(it - sample) <= reach }
+    }
 
     fun start(clip: ClipView): Long = trim?.takeIf { it.clip == clip.id && !it.end }?.landing ?: clip.startSample
 

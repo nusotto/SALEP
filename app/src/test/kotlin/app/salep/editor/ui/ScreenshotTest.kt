@@ -127,6 +127,16 @@ class ScreenshotTest {
         }) { EditorScreen(vm, {}, {}) }
     }
 
+    /** The least room there is for the longest times. */
+    @Test
+    @Config(qualifiers = "tr-w360dp-h640dp-xhdpi")
+    fun editorNarrow() {
+        val vm = editor()
+        val picture = vm.state.value.tracks.first { it.kind == Kind.Image }.clips.single()
+        vm.run(Command.TrimEnd(picture.id, vm.state.value.rate.frameToSample(120_000)))
+        shoot("editor-narrow", act = { vm.seek(111_111) }) { EditorScreen(vm, {}, {}) }
+    }
+
     @Test
     @Config(qualifiers = "tr-w860dp-h400dp-land-xhdpi")
     fun editorSideways() {

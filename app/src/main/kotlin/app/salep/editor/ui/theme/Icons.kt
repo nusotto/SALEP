@@ -16,7 +16,6 @@ object Icons {
     val Redo = line("M16 5l4 4-4 4M20 9H10a5 5 0 0 0 0 10h3")
     val Play = solid("M8 5.5v13l10.5-6.5z")
     val Pause = solid("M7 5.5h3.5v13H7zM13.5 5.5H17v13h-3.5z")
-    val ToStart = line("M6 6v12M18 6l-8 6 8 6z")
     val Grid = line("M4 6v12M9.33 6v12M14.66 6v12M20 6v12M4 6h16M4 18h16")
     val Split = line("M12 4v16M8 8H4v8h4M16 8h4v8h-4")
     val Trash = line("M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12")
