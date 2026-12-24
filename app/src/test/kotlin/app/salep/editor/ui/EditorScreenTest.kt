@@ -4,18 +4,25 @@ import android.net.Uri
 import android.os.Looper
 import android.view.Surface
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pinch
 import androidx.compose.ui.test.swipeLeft
 import app.salep.editor.core.Asset
 import app.salep.editor.core.ClipView
@@ -105,6 +112,11 @@ class EditorScreenTest {
         advanceEventTime(viewConfiguration.longPressTimeoutMillis + 50)
         repeat(8) { moveBy(Offset(dx / 8, dy / 8)) }
         up()
+    }
+
+    /** Taps the picture of [frame], [part] of the way into it, on something as wide as the lanes. */
+    private fun SemanticsNodeInteraction.tapFrame(frame: Long, part: Float = 0.5f) = performTouchInput {
+        click(Offset(vm.timeline.x(at(frame)) + part * 1600 / vm.timeline.samplesPerPx, centerY))
     }
 
     private fun assertOnFrame(clip: ClipView) {
@@ -240,6 +252,282 @@ class EditorScreenTest {
         assertTrue(vm.playhead > 0)
         assertEquals(engine.frame, vm.playhead)
         assertEquals(at(vm.playhead), vm.timeline.originSample)
+    }
+
+    @Test
+    fun `the timeline stays where the finger leaves it`() {
+        insert(media(Kind.Video))
+        show()
+        val ruler = compose.onNodeWithTag("ruler")
+        ruler.performTouchInput {
+            down(center)
+            repeat(8) { moveBy(Offset(-20f, 0f), delayMillis = 8) }
+        }
+        val frame = compose.runOnIdle { vm.playhead }
+        assertTrue("frame $frame", frame in 10L..30L)
+        ruler.performTouchInput { up() }
+        compose.waitForIdle()
+        assertEquals(frame, vm.playhead)
+    }
+
+    @Test
+    fun `tapping the ruler goes there and keeps the selection`() {
+        val id = insert(media(Kind.Video))
+        show()
+        clip(id).performClick()
+        assertEquals("the first tap only selects", 0L, vm.playhead)
+        compose.onNodeWithTag("ruler").tapFrame(17)
+        assertEquals(17L, vm.playhead)
+        assertEquals(17L, engine.frame)
+        assertEquals(id, vm.selected)
+        // The usual way to cut: select, point, split.
+        compose.onNodeWithContentDescription("Böl").performClick()
+        assertEquals(listOf(0L, at(17)), view.tracks.single().clips.map { it.startSample })
+    }
+
+    @Test
+    fun `tapping past either end goes to that end`() {
+        insert(media(Kind.Video))
+        show()
+        compose.runOnIdle { vm.seek(50) }
+        compose.onNodeWithTag("ruler").tapFrame(80)
+        assertEquals(60L, vm.playhead)
+        compose.runOnIdle { vm.seek(10) }
+        compose.onNodeWithTag("ruler").tapFrame(-20)
+        assertEquals(0L, vm.playhead)
+    }
+
+    @Test
+    fun `pinching zooms and is no tap`() {
+        val id = insert(media(Kind.Video))
+        show()
+        clip(id).performClick()
+        compose.runOnIdle { vm.seek(30) }
+        val before = vm.timeline.samplesPerPx
+        for (tag in listOf("ruler", "clip $id", "lanes")) {
+            compose.onNodeWithTag(tag).performTouchInput {
+                val y = if (tag == "lanes") bottom - 10f else centerY
+                pinch(Offset(80f, y), Offset(40f, y), Offset(160f, y), Offset(200f, y))
+            }
+            assertEquals(tag, 30L, vm.playhead)
+            assertEquals(tag, id, vm.selected)
+        }
+        assertTrue(vm.timeline.samplesPerPx < before)
+    }
+
+    @Test
+    fun `tapping an empty stretch of a track goes there and clears the selection`() {
+        val id = insert(media(Kind.Video))
+        insert(media(Kind.Image), frame = 70)
+        show()
+        clip(id).performClick()
+        compose.runOnIdle { vm.seek(60) }
+        compose.onNodeWithTag("lanes").tapFrame(65)
+        assertEquals(65L, vm.playhead)
+        assertEquals(EditorViewModel.NONE, vm.selected)
+    }
+
+    @Test
+    fun `tapping a selected clip again goes to that place in it`() {
+        val id = insert(media(Kind.Video))
+        show()
+        // Close up, so that the clip starts far outside the screen.
+        compose.runOnIdle { repeat(2) { vm.timeline.zoom(2f) }; vm.seek(50) }
+        val tap: () -> Unit = {
+            clip(id).performTouchInput {
+                // Counted from the part of the clip that can be seen, which starts with the lanes.
+                click(Offset(vm.timeline.x(at(47)) + 8f, centerY))
+            }
+        }
+        tap()
+        assertEquals(id, vm.selected)
+        assertEquals(50L, vm.playhead)
+        tap()
+        assertEquals(id, vm.selected)
+        assertEquals(47L, vm.playhead)
+    }
+
+    @Test
+    fun `up close the frame under the finger is the one that counts`() {
+        insert(media(Kind.Video))
+        show()
+        compose.runOnIdle { vm.timeline.zoom(16f); vm.seek(20) }
+        for (part in listOf(0.1f, 0.5f, 0.9f)) {
+            compose.onNodeWithTag("ruler").tapFrame(21, part)
+            assertEquals("at $part of the frame", 21L, vm.playhead)
+            compose.runOnIdle { vm.seek(20) }
+        }
+    }
+
+    @Test
+    fun `after a tap the timeline glides to its place`() {
+        insert(media(Kind.Video))
+        show()
+        val middle = vm.timeline.x(0)
+        val finger = vm.timeline.x(at(20))
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithTag("ruler").tapFrame(20)
+        // The picture is there at once, and what the finger points at does not jump away.
+        assertEquals(20L, engine.frame)
+        assertEquals(finger, vm.timeline.x(at(20)))
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(100)
+        assertTrue("on its way", vm.timeline.x(at(20)) in middle + 1 until finger)
+        compose.mainClock.advanceTimeBy(300)
+        assertEquals(middle, vm.timeline.x(at(20)))
+    }
+
+    /** Drags the timeline by whole frames and tells where the playhead was after each. */
+    private fun scrub(frames: Int): List<Long> {
+        val ruler = compose.onNodeWithTag("ruler")
+        val step = -1600f / vm.timeline.samplesPerPx * if (frames < 0) -1 else 1
+        ruler.performTouchInput {
+            down(center)
+            moveBy(Offset(if (frames < 0) viewConfiguration.touchSlop else -viewConfiguration.touchSlop, 0f))
+        }
+        val seen = List(kotlin.math.abs(frames)) {
+            ruler.performTouchInput { moveBy(Offset(step, 0f)) }
+            compose.runOnIdle { vm.playhead }
+        }
+        ruler.performTouchInput { up() }
+        compose.waitForIdle()
+        assertEquals(seen.last(), vm.playhead)
+        return seen
+    }
+
+    @Test
+    fun `the playhead holds on to a cut nearby and lets go of it again`() {
+        val id = insert(media(Kind.Video))
+        session.apply(Command.Split(id, at(25)))
+        show()
+        for ((from, frames) in listOf(15L to 20, 35L to -20)) {
+            compose.runOnIdle { vm.seek(from) }
+            val seen = scrub(frames)
+            assertTrue("$seen", seen.count { it == 25L } >= 3 && 24L !in seen && 26L !in seen)
+            assertEquals(from + frames, seen.last())
+        }
+    }
+
+    @Test
+    fun `a new grip starts from the cut that is held`() {
+        val id = insert(media(Kind.Video))
+        session.apply(Command.Split(id, at(25)))
+        show()
+        compose.runOnIdle { vm.seek(20) }
+        assertEquals(25L, scrub(6).last())
+        assertEquals(25L, scrub(1).last())
+    }
+
+    @Test
+    fun `up close no frame is skipped beside a cut`() {
+        val id = insert(media(Kind.Video))
+        session.apply(Command.Split(id, at(25)))
+        show()
+        compose.runOnIdle { vm.timeline.zoom(4f); vm.seek(22) }
+        assertEquals((23L..28L).toList(), scrub(6))
+    }
+
+    @Test
+    fun `tapping beside a cut lands on it`() {
+        val id = insert(media(Kind.Video))
+        session.apply(Command.Split(id, at(25)))
+        show()
+        compose.onNodeWithTag("ruler").tapFrame(26)
+        assertEquals(25L, vm.playhead)
+        compose.onNodeWithTag("ruler").tapFrame(29)
+        assertEquals(29L, vm.playhead)
+    }
+
+    /** A film of an hour and a half, most of which is far off the screen. */
+    private fun longFilm(): Int = insert(media(Kind.Image)).also { session.apply(Command.TrimEnd(it, at(162_000))) }
+
+    @Test
+    fun `the overview reaches every part of a long film at once`() {
+        val id = longFilm()
+        show()
+        clip(id).performClick()
+        val overview = compose.onNodeWithTag("overview")
+        overview.performTouchInput { click(center) }
+        assertEquals(81_000.0, vm.playhead.toDouble(), 200.0)
+        assertEquals(engine.frame, vm.playhead)
+        overview.performTouchInput { click(centerRight - Offset(2f, 0f)) }
+        assertEquals(162_000L, vm.playhead)
+        overview.performTouchInput { click(centerLeft + Offset(2f, 0f)) }
+        assertEquals(0L, vm.playhead)
+        assertEquals("the clip stays selected", id, vm.selected)
+    }
+
+    @Test
+    fun `the overview follows the finger and stays where it leaves`() {
+        longFilm()
+        show()
+        val overview = compose.onNodeWithTag("overview")
+        overview.performTouchInput { down(centerLeft) }
+        val seen = List(5) {
+            overview.performTouchInput { moveBy(Offset(width / 10f, 0f), delayMillis = 8) }
+            compose.runOnIdle { vm.playhead }
+        }
+        assertEquals(seen.sorted().distinct(), seen)
+        overview.performTouchInput { up() }
+        compose.waitForIdle()
+        assertEquals(seen.last(), vm.playhead)
+        assertEquals(81_000.0, vm.playhead.toDouble(), 200.0)
+    }
+
+    @Test
+    fun `a screen reader can use the overview as a slider`() {
+        insert(media(Kind.Video))
+        show()
+        compose.onNodeWithTag("overview").performSemanticsAction(SemanticsActions.SetProgress) { it(42f) }
+        assertEquals(42L, vm.playhead)
+        compose.onNodeWithTag("overview").assert(hasStateDescription("00:01:12"))
+    }
+
+    @Test
+    fun `an empty project has no overview`() {
+        show()
+        compose.onNodeWithTag("overview").assertDoesNotExist()
+        insert(media(Kind.Video))
+        compose.onNodeWithTag("overview").assertIsDisplayed()
+    }
+
+    @Test
+    fun `buttons move the playhead by one frame`() {
+        insert(media(Kind.Video))
+        show()
+        val back = compose.onNodeWithContentDescription("Oynatma çizgisini bir kare geri al")
+        val forward = compose.onNodeWithContentDescription("Oynatma çizgisini bir kare ileri al")
+        back.assertIsNotEnabled()
+        repeat(2) { forward.performClick() }
+        assertEquals(2L, vm.playhead)
+        assertEquals(2L, engine.frame)
+        back.performClick()
+        assertEquals(1L, vm.playhead)
+        compose.runOnIdle { vm.seek(60) }
+        forward.assertIsNotEnabled()
+    }
+
+    @Test
+    fun `holding a frame button keeps going`() {
+        insert(media(Kind.Video))
+        show()
+        val forward = compose.onNodeWithContentDescription("Oynatma çizgisini bir kare ileri al")
+        compose.mainClock.autoAdvance = false
+        forward.performTouchInput { down(center) }
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(1_500)
+        compose.waitForIdle()
+        val frame = vm.playhead
+        assertTrue("frame $frame", frame in 10L..30L)
+        // Letting go is not one more step, and nothing moves after it.
+        forward.performTouchInput { up() }
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        assertEquals(frame, vm.playhead)
+        compose.mainClock.autoAdvance = true
+        forward.performClick()
+        assertEquals(frame + 1, vm.playhead)
     }
 
     @Test

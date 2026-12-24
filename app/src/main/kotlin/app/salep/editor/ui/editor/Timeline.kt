@@ -1,16 +1,20 @@
 package app.salep.editor.ui.editor
 
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.FlingBehavior
 import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.ScrollableDefaults
+import androidx.compose.foundation.gestures.ScrollScope
 import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -84,6 +88,7 @@ import app.salep.editor.ui.theme.Icons
 import app.salep.editor.ui.theme.Palette
 import app.salep.editor.ui.theme.Timecode
 import kotlin.math.floor
+import kotlin.math.roundToLong
 
 val TrackHeight = 56.dp
 val HeaderWidth = 104.dp
@@ -93,11 +98,16 @@ private val HandleWidth = 26.dp
 /** How far clips reach past the sides of the screen, whatever their real length. */
 private val LaneMargin = 64.dp
 
+private val CutReach = 6.dp
+
 @Composable
 fun Timeline(vm: EditorViewModel, view: ProjectView, modifier: Modifier = Modifier) {
     val timeline = vm.timeline
     val density = LocalDensity.current
     val headerPx = with(density) { HeaderWidth.toPx() }
+    timeline.reach = with(density) { CutReach.toPx() }
+    val haptics = LocalHapticFeedback.current
+    val goTo = { x: Float -> if (vm.goTo(x)) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick) }
     // Rows run top to bottom, the z-order bottom to top.
     val rows = remember(view.tracks) { view.tracks.asReversed() }
 
@@ -110,7 +120,11 @@ fun Timeline(vm: EditorViewModel, view: ProjectView, modifier: Modifier = Modifi
     ) {
         Row(Modifier.height(RulerHeight)) {
             QuantizeSwitch(view.quantize, Modifier.width(HeaderWidth).fillMaxHeight()) { vm.toggleQuantize() }
-            Ruler(timeline, view, Modifier.weight(1f).fillMaxHeight().onSizeChanged { timeline.width = it.width })
+            Ruler(
+                timeline, view,
+                Modifier.weight(1f).fillMaxHeight().onSizeChanged { timeline.width = it.width }
+                    .pointerInput(vm) { detectTapGestures { goTo(it.x) } },
+            )
         }
         if (rows.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.TopCenter) {
@@ -125,11 +139,13 @@ fun Timeline(vm: EditorViewModel, view: ProjectView, modifier: Modifier = Modifi
                 }
                 Box(Modifier.weight(1f)) {
                     Column(
-                        Modifier.clickable(interactionSource = null, indication = null) { vm.select(EditorViewModel.NONE) }
-                            .clipToBounds(),
+                        Modifier.testTag("lanes").tappable { x ->
+                            vm.select(EditorViewModel.NONE)
+                            if (x != null) goTo(x)
+                        }.clipToBounds(),
                     ) {
                         rows.forEachIndexed { row, track ->
-                            key(track.id) { Lane(vm, view, rows, row, track, Modifier.rowShift(timeline, row)) }
+                            key(track.id) { Lane(vm, view, rows, row, track, goTo, Modifier.rowShift(timeline, row)) }
                         }
                     }
                     LandingGhost(timeline, view, rows)
@@ -138,6 +154,32 @@ fun Timeline(vm: EditorViewModel, view: ProjectView, modifier: Modifier = Modifi
         }
     }
     EdgeScroll(vm)
+    Glide(timeline)
+}
+
+/** Lets the picture catch up after a tap, so that it is plain where it went. */
+@Composable
+private fun Glide(timeline: TimelineState) {
+    LaunchedEffect(timeline.glides) {
+        val from = timeline.lag
+        animate(1f, 0f, animationSpec = tween(180)) { left, _ -> timeline.lag = (from * left).roundToLong() }
+    }
+}
+
+/** Clickable, and tells where the finger was, or null when it was a key or a screen reader. */
+@Composable
+private fun Modifier.tappable(onTap: (Float?) -> Unit): Modifier {
+    val finger = remember { arrayOfNulls<Float>(1) }
+    return pointerInput(Unit) {
+        awaitEachGesture {
+            finger[0] = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial).position.x
+            // The click comes with the last of these events, one pass earlier.
+            do {
+                val event = awaitPointerEvent(PointerEventPass.Final)
+            } while (event.changes.any { it.pressed })
+            finger[0] = null
+        }
+    }.clickable(interactionSource = null, indication = null) { onTap(finger[0]) }
 }
 
 /** Sits at the head of the ruler, whose lines it makes clips hold on to. */
@@ -186,29 +228,42 @@ private fun Modifier.pinchToZoom(onZoom: (Float) -> Unit) = pointerInput(Unit) {
     }
 }
 
-/** Dragging the timeline moves the playhead, always by whole frames. */
+/**
+ * Dragging the timeline moves the playhead, always by whole frames. It holds on to cuts on the way
+ * and stays where the finger leaves it.
+ */
 @Composable
 private fun Modifier.scrub(vm: EditorViewModel): Modifier {
+    val haptics = LocalHapticFeedback.current
     var rest by remember { mutableFloatStateOf(0f) }
-    val state = remember(vm) {
+    val state = remember(vm, haptics) {
         ScrollableState { delta ->
             val timeline = vm.timeline
-            val rate = vm.state.value.rate
+            val view = vm.state.value
             val wanted = rest - delta
-            val frame = rate.sampleToFrame((timeline.originSample + timeline.samples(wanted)).coerceAtLeast(0))
+            val sample = (timeline.originSample + timeline.samples(wanted)).coerceAtLeast(0)
+            val cut = timeline.cutNear(sample, view)
+            val frame = view.rate.sampleToFrame(cut ?: sample)
             val before = timeline.originSample
-            if (frame != vm.playhead) vm.seek(frame)
+            if (frame != vm.playhead) {
+                vm.seek(frame)
+                if (cut != null) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+            }
             // What did not add up to a whole frame waits for the next move, except at the ends.
             val moved = (timeline.originSample - before).toFloat() / timeline.samplesPerPx
             rest = if (frame == vm.playhead) wanted - moved else 0f
             delta
         }
     }
-    return scrollable(
-        state,
-        Orientation.Horizontal,
-        flingBehavior = ScrollableDefaults.flingBehavior(),
-    )
+    val halt = remember(vm) {
+        object : FlingBehavior {
+            override suspend fun ScrollScope.performFling(initialVelocity: Float): Float {
+                rest = 0f
+                return 0f
+            }
+        }
+    }
+    return scrollable(state, Orientation.Horizontal, flingBehavior = halt)
 }
 
 /** Holding a clip near the side of the screen keeps the timeline moving. */
@@ -238,11 +293,14 @@ private fun EdgeScroll(vm: EditorViewModel) {
 }
 
 @Composable
-private fun Lane(vm: EditorViewModel, view: ProjectView, rows: List<TrackView>, row: Int, track: TrackView, modifier: Modifier) {
+private fun Lane(
+    vm: EditorViewModel, view: ProjectView, rows: List<TrackView>, row: Int, track: TrackView,
+    goTo: (Float) -> Unit, modifier: Modifier,
+) {
     val timeline = vm.timeline
     val margin = with(LocalDensity.current) { LaneMargin.roundToPx() }
     Layout(
-        content = { track.clips.forEach { clip -> key(clip.id) { Clip(vm, view, rows, row, track, clip) } } },
+        content = { track.clips.forEach { clip -> key(clip.id) { Clip(vm, view, rows, row, track, clip, goTo) } } },
         modifier = modifier.fillMaxWidth().height(TrackHeight).background(Palette.Well)
             .drawBehind { drawLine(Palette.Line, Offset(0f, size.height), Offset(size.width, size.height)) }
             .graphicsLayer { alpha = if (track.visible || track.kind == Kind.Audio) 1f else 0.4f },
@@ -263,7 +321,10 @@ private fun Lane(vm: EditorViewModel, view: ProjectView, rows: List<TrackView>, 
 }
 
 @Composable
-private fun Clip(vm: EditorViewModel, view: ProjectView, rows: List<TrackView>, row: Int, track: TrackView, clip: ClipView) {
+private fun Clip(
+    vm: EditorViewModel, view: ProjectView, rows: List<TrackView>, row: Int, track: TrackView, clip: ClipView,
+    goTo: (Float) -> Unit,
+) {
     val timeline = vm.timeline
     val haptics = LocalHapticFeedback.current
     val kind = view.kindOf(clip)
@@ -282,6 +343,8 @@ private fun Clip(vm: EditorViewModel, view: ProjectView, rows: List<TrackView>, 
     val currentRows by rememberUpdatedState(rows)
     val currentRow by rememberUpdatedState(row)
     val shape = RoundedCornerShape(4.dp)
+    val margin = with(LocalDensity.current) { LaneMargin.roundToPx() }.toLong()
+    val left = { timeline.x(timeline.start(current)).coerceAtLeast(-margin) }
 
     Box(
         Modifier.testTag("clip ${clip.id}").padding(horizontal = 0.5.dp, vertical = 5.dp)
@@ -293,7 +356,9 @@ private fun Clip(vm: EditorViewModel, view: ProjectView, rows: List<TrackView>, 
                 contentDescription = description
                 selected = isSelected
             }
-            .clickable(interactionSource = null, indication = null) { vm.select(clip.id) }
+            .tappable { x ->
+                if (!isSelected) vm.select(clip.id) else if (x != null) goTo(left() + x)
+            }
             .pointerInput(clip.id) {
                 var dx = 0f
                 var dy = 0f
@@ -318,8 +383,7 @@ private fun Clip(vm: EditorViewModel, view: ProjectView, rows: List<TrackView>, 
                             grabY = grab.y
                             from = current.startSample
                             origin = timeline.originSample
-                            val left = timeline.x(from).coerceAtLeast(-LaneMargin.roundToPx().toLong())
-                            timeline.fingerX = left + grab.x
+                            timeline.fingerX = left() + grab.x
                             timeline.dragAgain = ::move
                             move()
                         }
@@ -450,8 +514,8 @@ private fun Ruler(timeline: TimelineState, view: ProjectView, modifier: Modifier
             val rate = view.rate
             val spp = timeline.samplesPerPx
             val half = size.width.toLong() / 2
-            val first = rate.sampleToFrame((timeline.originSample - half * spp).coerceAtLeast(0))
-            val last = rate.sampleToFrame(timeline.originSample + half * spp) + 1
+            val first = rate.sampleToFrame((timeline.shownSample - half * spp).coerceAtLeast(0))
+            val last = rate.sampleToFrame(timeline.shownSample + half * spp) + 1
             val pxPerFrame = rate.frameToSample(1000) / 1000f / spp
             val perSecond = (rate.num + rate.den - 1L) / rate.den
             val step = rulerStep(perSecond, pxPerFrame, 72.dp.toPx())

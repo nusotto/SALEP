@@ -25,7 +25,9 @@
 
     <string name="play">Oynat</string>
     <string name="pause">Duraklat</string>
-    <string name="to_start">Başa dön</string>
+    <string name="overview">Bütün video</string>
+    <string name="playhead_back">Oynatma çizgisini bir kare geri al</string>
+    <string name="playhead_forward">Oynatma çizgisini bir kare ileri al</string>
     <string name="undo">Geri al</string>
     <string name="redo">Yinele</string>
     <string name="quantize">Karelere hizala</string>

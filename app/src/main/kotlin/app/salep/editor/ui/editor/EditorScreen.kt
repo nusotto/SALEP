@@ -8,6 +8,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -37,6 +39,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -44,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -106,6 +110,7 @@ private fun Workbench(vm: EditorViewModel, view: ProjectView, modifier: Modifier
         if (vm.editingText && clip != null && style != null) {
             TextPanel(vm, view, clip, style)
         } else {
+            Overview(vm, view)
             Timeline(vm, view, Modifier.weight(1f))
             NoticeStrip(vm)
             Toolbar(vm, view)
@@ -158,7 +163,7 @@ private fun Transport(vm: EditorViewModel, view: ProjectView) {
                 color = Palette.Dim, style = MaterialTheme.typography.labelSmall, softWrap = false,
             )
         }
-        IconButton({ vm.seek(0) }) { Icon(Icons.ToStart, stringResource(R.string.to_start)) }
+        StepButton(Icons.StepBack, R.string.playhead_back, vm.playhead > 0) { vm.seek(vm.playhead - 1) }
         IconButton(vm::togglePlay, enabled = view.durationFrames > 0) {
             Icon(
                 if (vm.playing) Icons.Pause else Icons.Play,
@@ -166,12 +171,40 @@ private fun Transport(vm: EditorViewModel, view: ProjectView) {
                 Modifier.size(30.dp),
             )
         }
+        StepButton(Icons.StepForward, R.string.playhead_forward, vm.playhead < view.durationFrames) { vm.seek(vm.playhead + 1) }
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End) {
             IconButton(vm::undo, enabled = view.canUndo) { Icon(Icons.Undo, stringResource(R.string.undo)) }
             IconButton(vm::redo, enabled = view.canRedo) { Icon(Icons.Redo, stringResource(R.string.redo)) }
         }
     }
 }
+
+/** Takes one step, or keeps going while it is held. */
+@Composable
+private fun StepButton(icon: ImageVector, description: Int, enabled: Boolean, onStep: () -> Unit) {
+    val press = remember { MutableInteractionSource() }
+    val pressed by press.collectIsPressedAsState()
+    val step by rememberUpdatedState(onStep)
+    val patience = LocalViewConfiguration.current.longPressTimeoutMillis
+    var held by remember { mutableStateOf(false) }
+    LaunchedEffect(pressed) {
+        if (!pressed) return@LaunchedEffect
+        try {
+            delay(patience)
+            held = true
+            while (true) {
+                step()
+                delay(STEP_MS)
+            }
+        } finally {
+            held = false
+        }
+    }
+    // Letting go ends a long hold; it is not one more step.
+    IconButton({ if (!held) onStep() }, enabled = enabled, interactionSource = press) { Icon(icon, stringResource(description)) }
+}
+
+private const val STEP_MS = 60L
 
 @Composable
 private fun NoticeStrip(vm: EditorViewModel) {

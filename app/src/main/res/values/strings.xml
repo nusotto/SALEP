@@ -27,7 +27,9 @@
 
     <string name="play">Play</string>
     <string name="pause">Pause</string>
-    <string name="to_start">Go to start</string>
+    <string name="overview">Whole film</string>
+    <string name="playhead_back">Move the playhead one frame back</string>
+    <string name="playhead_forward">Move the playhead one frame forward</string>
     <string name="undo">Undo</string>
     <string name="redo">Redo</string>
     <string name="quantize">Quantize to frames</string>
