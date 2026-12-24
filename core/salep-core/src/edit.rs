@@ -216,7 +216,7 @@ enum Grid {
 
 impl Grid {
     fn of(p: &Project, track: &Track) -> Self {
-        if track.kind == Kind::Audio && (track.subframe || !p.quantize) {
+        if p.sample_accurate(track) {
             Grid::Sample
         } else {
             Grid::Frame

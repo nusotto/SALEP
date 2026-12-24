@@ -194,6 +194,11 @@ impl Project {
         }
     }
 
+    /// Whether clips on `track` move and trim by samples instead of whole frames.
+    pub fn sample_accurate(&self, track: &Track) -> bool {
+        track.kind == Kind::Audio && (track.subframe || !self.quantize)
+    }
+
     /// Converts a position in the unit of `track` to a sample.
     pub fn to_sample(&self, track: &Track, at: i64) -> i64 {
         if track.kind == Kind::Audio {

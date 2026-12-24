@@ -2,9 +2,12 @@
 
 pub mod composition;
 pub mod edit;
+pub mod history;
 pub mod model;
 mod place;
+pub mod store;
 pub mod time;
+pub mod view;
 
 #[cfg(test)]
 mod testkit;
