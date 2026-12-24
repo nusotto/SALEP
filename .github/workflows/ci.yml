@@ -14,9 +14,9 @@ on:
 permissions:
   contents: read
 
-# A newer push makes the run before it pointless, except on main.
+# A newer push makes the run before it pointless, except on main. A release waits in a line of its own.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:

@@ -33,6 +33,10 @@ jobs:
     permissions:
       contents: read
     steps:
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
       - name: Look before the long build
         env:
           GH_TOKEN: ${{ github.token }}
@@ -79,6 +83,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
       - uses: actions/download-artifact@v8
         with:
           name: release
