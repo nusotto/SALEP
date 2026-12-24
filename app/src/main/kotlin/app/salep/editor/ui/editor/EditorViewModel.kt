@@ -19,10 +19,14 @@ import app.salep.editor.core.EditorSession
 import app.salep.editor.core.Kind
 import app.salep.editor.core.Placement
 import app.salep.editor.core.ProjectView
+import app.salep.editor.core.SAMPLE_RATE
 import app.salep.editor.core.TextStyle
 import app.salep.editor.core.TrackFlag
+import app.salep.editor.core.Transition
+import app.salep.editor.core.TransitionKind
 import app.salep.editor.media.MediaLibrary
 import app.salep.editor.media.PreviewEngine
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -54,6 +58,9 @@ class EditorViewModel(
         private set
     var editingText by mutableStateOf(false)
         private set
+    /** The clip that a transition is being picked for, or [NONE]. */
+    var editedCut by mutableIntStateOf(NONE)
+        private set
     var notice by mutableStateOf<Notice?>(null)
         private set
     var missing by mutableStateOf(emptySet<Int>())
@@ -65,6 +72,9 @@ class EditorViewModel(
 
     /** Whether the next change continues the gesture or text edit in progress. */
     private var merging = false
+
+    /** Where playing ends early, when it is only for a look at a transition. */
+    private var stopAt: Long? = null
 
     init {
         engine.setProject(session)
@@ -81,6 +91,7 @@ class EditorViewModel(
             playing = false
         }
         typingTime = false
+        stopAt = null
         moveTo(frame)
         engine.seek(playhead)
     }
@@ -102,10 +113,14 @@ class EditorViewModel(
             seek(engine.frame)
         } else if (view.durationFrames > 0) {
             if (playhead >= view.durationFrames) seek(0)
-            typingTime = false
-            engine.play()
-            playing = true
+            play()
         }
+    }
+
+    private fun play() {
+        typingTime = false
+        engine.play()
+        playing = true
     }
 
     fun typeTime() {
@@ -126,6 +141,8 @@ class EditorViewModel(
         // In this order, so that the last frame is not missed when the engine stops in between.
         playing = engine.playing
         moveTo(engine.frame)
+        if (!playing) stopAt = null
+        stopAt?.let { if (playhead >= it) seek(it) }
     }
 
     fun setSurface(surface: Surface?, width: Int, height: Int) = engine.setSurface(surface, width, height)
@@ -220,6 +237,73 @@ class EditorViewModel(
         val rate = view.rate
         val end = rate.frameToSample(rate.sampleToFrame(clip.endSample) + frames)
         if (run(Command.TrimEnd(clip.id, end), merging) != null) merging = true
+    }
+
+    // --- Transitions ---
+
+    /** Opens the transitions for the cut before [clip], and goes there. */
+    fun editCut(clip: Int) {
+        val at = view.clip(clip)?.takeIf { it.cut != null } ?: return
+        if (view.trackOf(clip)?.locked == true) {
+            notice = Notice(R.string.error_locked)
+            return
+        }
+        select(NONE)
+        seek(view.rate.sampleToFrame(at.startSample))
+        editedCut = clip
+        merging = false
+    }
+
+    /** Opens the transitions for the end of the selected clip that is nearer to the playhead. */
+    fun editNearestCut() {
+        val cuts = view.cutsOf(selected)
+        cuts.minByOrNull { abs(it.startSample - timeline.originSample) }?.let { editCut(it.id) }
+    }
+
+    fun closeCut() {
+        editedCut = NONE
+    }
+
+    /** Puts a transition on the open cut, or takes it away, and shows what that looks like. */
+    fun setTransition(kind: TransitionKind?) {
+        val cut = view.clip(editedCut)?.cut
+        val now = cut?.transition
+        if (kind != now?.kind) {
+            val chosen = now?.len?.takeIf { it != usualLength(now.kind).coerceAtMost(cut.longest) }
+            run(Command.SetTransition(editedCut, kind?.let { Transition(it, chosen ?: usualLength(it)) }))
+        }
+        playTransition()
+    }
+
+    private fun usualLength(kind: TransitionKind) = view.rate.sampleToFrame(if (kind in Things) SAMPLE_RATE else SAMPLE_RATE / 2)
+
+    /** Changes how many frames the transition lasts, all in one step until [finishStretching]. */
+    fun stretchTransition(len: Long) {
+        val now = view.clip(editedCut)?.cut?.transition ?: return
+        if (len != now.len && run(Command.SetTransition(editedCut, Transition(now.kind, len)), merging) != null) merging = true
+    }
+
+    fun finishStretching() {
+        merging = false
+        playTransition()
+    }
+
+    /** Gives every cut on the track what the open one has. */
+    fun setTransitionEverywhere() {
+        val track = view.trackOf(editedCut) ?: return
+        val now = view.clip(editedCut)?.cut?.transition
+        run(Command.SetTransitions(track.id, now?.let { Transition(it.kind, it.len) })) ?: return
+        notice = Notice(R.string.transition_everywhere_done, "${track.clips.count { it.cut != null }}")
+    }
+
+    /** Plays from a little before the transition until a little after it. */
+    fun playTransition() {
+        val transition = view.clip(editedCut)?.cut?.transition ?: return
+        val rate = view.rate
+        val around = rate.sampleToFrame(SAMPLE_RATE / 2)
+        seek(rate.sampleToFrame(transition.startSample) - around)
+        play()
+        stopAt = rate.sampleToFrame(transition.endSample) + around
     }
 
     /** Adds files one after another from the playhead on. */
@@ -330,6 +414,7 @@ class EditorViewModel(
     private fun changed() {
         engine.setProject(session)
         if (selectedClip == null) select(NONE)
+        if (view.clip(editedCut)?.cut == null) closeCut()
         if (!playing) {
             val before = playhead
             moveTo(playhead)
@@ -362,5 +447,7 @@ class EditorViewModel(
     companion object {
         const val NONE = -1
         private const val SAVE_DELAY_MS = 500L
+
+        /** How long a new transition lasts, in samples. */
     }
 }

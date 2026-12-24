@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::composition::Composition;
 use crate::edit::MAX_SAMPLE;
 use crate::time::{FrameRate, SAMPLE_RATE};
+use crate::transition::Transition;
 
 /// What a track holds and what a clip shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +56,9 @@ pub struct Clip {
     pub source_in: i64,
     pub content: Content,
     pub placement: Placement,
+    /// How the picture passes over from the clip before, which this one then has to touch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<Transition>,
 }
 
 impl Clip {
@@ -221,7 +225,7 @@ impl Project {
         }
         for track in &self.tracks {
             let mut cursor = 0;
-            for clip in &track.clips {
+            for (i, clip) in track.clips.iter().enumerate() {
                 let kind = self.clip_kind(clip).ok_or("clip without its media")?;
                 if !track.kind.accepts(kind) {
                     return Err("clip on the wrong kind of track");
@@ -238,6 +242,14 @@ impl Project {
                 });
                 if !inside {
                     return Err("clip outside its source");
+                }
+                if let Some(transition) = clip.transition {
+                    if track.kind == Kind::Audio || !track.touches(i) {
+                        return Err("transition without a cut");
+                    }
+                    if !(1..=MAX_SAMPLE).contains(&transition.len) {
+                        return Err("transition length out of range");
+                    }
                 }
                 cursor = clip.end();
             }

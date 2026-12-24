@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -99,6 +100,9 @@ private val HandleWidth = 26.dp
 private val LaneMargin = 64.dp
 
 private val CutReach = 6.dp
+
+/** What a finger can hit. The button looks smaller. */
+private val CutButtonSize = 40.dp
 
 @Composable
 fun Timeline(vm: EditorViewModel, view: ProjectView, modifier: Modifier = Modifier) {
@@ -299,24 +303,71 @@ private fun Lane(
 ) {
     val timeline = vm.timeline
     val margin = with(LocalDensity.current) { LaneMargin.roundToPx() }
+    val cuts = remember(track) { track.clips.indices.filter { track.clips[it].cut != null } }
     Layout(
-        content = { track.clips.forEach { clip -> key(clip.id) { Clip(vm, view, rows, row, track, clip, goTo) } } },
+        contents = listOf(
+            { track.clips.forEach { clip -> key(clip.id) { Clip(vm, view, rows, row, track, clip, goTo) } } },
+            { Spacer(Modifier.drawBehind { if (timeline.steady) cuts.forEach { passage(timeline, track.clips[it]) } }) },
+            { cuts.forEach { i -> key(track.clips[i].id) { CutButton(vm, view, track.clips[i]) } } },
+        ),
         modifier = modifier.fillMaxWidth().height(TrackHeight).background(Palette.Well)
             .drawBehind { drawLine(Palette.Line, Offset(0f, size.height), Offset(size.width, size.height)) }
             .graphicsLayer { alpha = if (track.visible || track.kind == Kind.Audio) 1f else 0.4f },
-    ) { measurables, constraints ->
+    ) { (clips, passages, buttons), constraints ->
         // Reading the timeline here moves clips by layout alone, without recomposing them.
         val width = constraints.maxWidth
         val low = -margin.toLong()
         val high = width + margin.toLong()
         layout(width, constraints.maxHeight) {
-            measurables.forEachIndexed { i, measurable ->
+            clips.forEachIndexed { i, measurable ->
                 val clip = track.clips[i]
                 val left = timeline.x(timeline.start(clip)).coerceIn(low, high).toInt()
                 val right = timeline.x(timeline.end(clip)).coerceIn(low, high).toInt()
                 measurable.measure(Constraints.fixed((right - left).coerceAtLeast(1), constraints.maxHeight)).place(left, 0)
             }
+            passages.single().measure(Constraints.fixed(width, constraints.maxHeight)).place(0, 0)
+            val side = CutButtonSize.roundToPx()
+            buttons.forEachIndexed { i, measurable ->
+                val button = measurable.measure(Constraints.fixed(side, side))
+                val at = cuts[i]
+                val neighbours = listOf(track.clips[at - 1], track.clips[at])
+                val x = timeline.x(track.clips[at].startSample)
+                val roomy = neighbours.all { (it.endSample - it.startSample) / timeline.samplesPerPx > side }
+                // The handles of a selected clip are just as close.
+                val free = timeline.steady && neighbours.none { it.id == vm.selected }
+                if (roomy && free && x in low..high) button.place(x.toInt() - side / 2, (constraints.maxHeight - side) / 2)
+            }
         }
+    }
+}
+
+/** Marks the part of two clips in which one passes over to the other. */
+private fun DrawScope.passage(timeline: TimelineState, clip: ClipView) {
+    val transition = clip.cut?.transition ?: return
+    val from = timeline.x(transition.startSample).coerceIn(-1, size.width.toLong() + 1).toFloat()
+    val to = timeline.x(transition.endSample).coerceIn(-1, size.width.toLong() + 1).toFloat()
+    val top = 5.dp.toPx()
+    drawRect(Palette.OnClip, Offset(from, top), Size(to - from, size.height - 2 * top), alpha = 0.4f)
+}
+
+/** Sits on the cut between two clips and leads to its transitions. */
+@Composable
+private fun CutButton(vm: EditorViewModel, view: ProjectView, clip: ClipView) {
+    val kind = clip.cut?.transition?.kind
+    val time = view.rate.timecode(view.rate.sampleToFrame(clip.startSample))
+    val name =
+        if (kind == null) stringResource(R.string.transition_add, time)
+        else stringResource(R.string.transition_at, stringResource(kind.label), time)
+    Box(
+        Modifier.testTag("cut ${clip.id}").clickable(interactionSource = null, indication = null, role = Role.Button) { vm.editCut(clip.id) }
+            .semantics { contentDescription = name },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.size(24.dp).background(if (kind == null) Palette.Raised else Palette.Ink, MaterialTheme.shapes.small)
+                .border(1.dp, Palette.OnClip, MaterialTheme.shapes.small),
+            contentAlignment = Alignment.Center,
+        ) { Icon(Icons.Transition, null, Modifier.size(16.dp), tint = if (kind == null) Palette.Ink else Palette.OnClip) }
     }
 }
 
@@ -404,8 +455,10 @@ private fun Clip(
     ) {
         // The name stays in sight while the start of the clip is off to the left.
         val hidden: Density.() -> Int = { (-timeline.x(timeline.start(clip))).coerceIn(0, LaneMargin.roundToPx().toLong()).toInt() }
+        val side = if (isSelected) 14.dp else 8.dp
         Column(
-            Modifier.offset { IntOffset(hidden(), 0) }.padding(horizontal = if (isSelected) 14.dp else 8.dp, vertical = 5.dp)
+            // Beside the button on the cut.
+            Modifier.offset { IntOffset(hidden(), 0) }.padding(if (clip.cut == null) side else 16.dp, 5.dp, side, 5.dp)
                 .align(Alignment.CenterStart),
         ) {
             Text(name, color = Palette.OnClip, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)

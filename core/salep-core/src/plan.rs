@@ -1,7 +1,8 @@
 //! What to draw and what to play at a given moment. Preview and export both work from this.
 
 use crate::model::{Clip, Content, Kind, Placement, Project, TextStyle, Track};
-use crate::time::FrameRate;
+use crate::time::SAMPLE_RATE;
+use crate::transition::TransitionKind;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layer {
@@ -23,26 +24,58 @@ pub enum LayerSource {
     Text(TextStyle),
 }
 
-/// The visible layers of a project frame, bottom to top.
-pub fn layers(p: &Project, frame: i64) -> Vec<Layer> {
-    let mut layers = Vec::new();
-    for track in p.tracks.iter().filter(|t| t.visible && t.kind != Kind::Audio) {
-        let next = track.clips.partition_point(|c| c.start <= frame);
-        let Some(clip) = next.checked_sub(1).map(|i| &track.clips[i]).filter(|c| frame < c.end()) else {
-            continue;
+/// What a track shows in one frame.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Drawn {
+    One(Layer),
+    /// On the way from one clip to the next. `at` runs from 0, only the old one, to 1.
+    Passing {
+        from: Layer,
+        to: Layer,
+        kind: TransitionKind,
+        at: f32,
+    },
+}
+
+impl Drawn {
+    pub fn layers(&self) -> impl Iterator<Item = &Layer> {
+        let (first, second) = match self {
+            Drawn::One(layer) => (layer, None),
+            Drawn::Passing { from, to, .. } => (from, Some(to)),
         };
-        layers.extend(layer(p, clip, frame));
+        std::iter::once(first).chain(second)
     }
-    layers
+}
+
+/// Everything visible in a project frame, bottom to top.
+pub fn layers(p: &Project, frame: i64) -> Vec<Drawn> {
+    pictures(p).filter_map(|track| drawn(p, track, frame)).collect()
+}
+
+fn pictures(p: &Project) -> impl Iterator<Item = &Track> {
+    p.tracks.iter().filter(|t| t.visible && t.kind != Kind::Audio)
+}
+
+fn drawn(p: &Project, track: &Track, frame: i64) -> Option<Drawn> {
+    // The cut may still be ahead or already behind.
+    let next = track.clips.partition_point(|c| c.start <= frame);
+    for cut in [next, next.saturating_sub(1)] {
+        let Some(passage) = track.passage(cut) else { continue };
+        if let Some(at) = passage.at(frame) {
+            let from = layer(p, &track.clips[cut - 1], frame)?;
+            let to = layer(p, &track.clips[cut], frame)?;
+            return Some(Drawn::Passing { from, to, kind: passage.kind, at });
+        }
+    }
+    let clip = &track.clips[next.checked_sub(1)?];
+    (frame < clip.end()).then(|| layer(p, clip, frame)).flatten().map(Drawn::One)
 }
 
 fn layer(p: &Project, clip: &Clip, frame: i64) -> Option<Layer> {
     let source = match &clip.content {
         Content::Text { style } => LayerSource::Text(style.clone()),
         Content::Media { asset } => match p.asset(*asset)?.kind {
-            Kind::Video => {
-                LayerSource::Video { asset: *asset, target_us: source_time(p.rate(), clip, frame) }
-            }
+            Kind::Video => LayerSource::Video { asset: *asset, target_us: source_time(p, clip, frame) },
             Kind::Image => LayerSource::Image { asset: *asset },
             _ => return None,
         },
@@ -50,18 +83,39 @@ fn layer(p: &Project, clip: &Clip, frame: i64) -> Option<Layer> {
     Some(Layer { clip: clip.id, source, placement: clip.placement })
 }
 
-fn source_time(rate: FrameRate, clip: &Clip, frame: i64) -> i64 {
-    rate.frame_to_us(clip.source_in + frame - clip.start)
+/// A transition shows clips beyond their ends. Where the source has nothing more, its first or
+/// last picture stands still.
+fn source_time(p: &Project, clip: &Clip, frame: i64) -> i64 {
+    let last = p.source_len(clip).map_or(0, |n| n - 1);
+    p.rate().frame_to_us((clip.source_in + frame - clip.start).clamp(0, last))
 }
 
-/// The first frames of the clips that start within the next `within` frames, so that their
-/// pictures can be ready in time.
-pub fn upcoming(p: &Project, frame: i64, within: i64) -> Vec<Layer> {
+/// A clip that is about to come into the picture.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Arrival {
+    /// What it shows first.
+    pub layer: Layer,
+    /// How it comes in. Unless that is a plain cut, the clip before stays on for a while.
+    pub kind: Option<TransitionKind>,
+}
+
+/// The clips that come into the picture within the next `within` frames, so that they can be
+/// ready in time.
+pub fn upcoming(p: &Project, frame: i64, within: i64) -> Vec<Arrival> {
     let mut soon = Vec::new();
-    for track in p.tracks.iter().filter(|t| t.visible && t.kind != Kind::Audio) {
+    for track in pictures(p) {
         let next = track.clips.partition_point(|c| c.start <= frame);
-        let clips = track.clips[next..].iter().take_while(|c| c.start <= frame + within);
-        soon.extend(clips.filter_map(|c| layer(p, c, c.start)));
+        for (i, clip) in track.clips.iter().enumerate().skip(next) {
+            let passage = track.passage(i);
+            let first = passage.map_or(clip.start, |t| t.start);
+            if first > frame + within {
+                break;
+            }
+            if first > frame {
+                let kind = passage.map(|t| t.kind);
+                soon.extend(layer(p, clip, first).map(|layer| Arrival { layer, kind }));
+            }
+        }
     }
     soon
 }
@@ -111,6 +165,9 @@ pub struct Segment {
     pub start: i64,
     pub len: i64,
     pub source_in: i64,
+    /// How long it takes to come up, and to die away before its end.
+    pub fade_in: i64,
+    pub fade_out: i64,
 }
 
 impl Segment {
@@ -120,20 +177,50 @@ impl Segment {
 }
 
 /// Everything audible: sound clips and the sound of video clips, without muted tracks. Clips that
-/// continue each other, as after a split, come back as one segment.
+/// continue each other, as after a split, come back as one segment. During a transition the sound
+/// of one clip fades into that of the next.
 pub fn segments(p: &Project) -> Vec<Segment> {
-    let mut all = Vec::new();
+    let mut all: Vec<Segment> = Vec::new();
     for track in p.tracks.iter().filter(|t| !t.muted) {
-        let first = all.len();
-        for clip in &track.clips {
-            let Some(segment) = sound_of(p, track, clip) else { continue };
-            match all[first..].last_mut() {
-                Some(last) if continues(last, &segment) => last.len += segment.len,
-                _ => all.push(segment),
+        // Where the sound of the clip before is, if it has any.
+        let mut previous = None;
+        for (i, clip) in track.clips.iter().enumerate() {
+            let mut before = previous.and_then(|at: usize| all.get_mut(at));
+            let mut segment = sound_of(p, track, clip);
+            if let (Some(last), Some(next)) = (&mut before, &segment) {
+                if continues(last, next) {
+                    last.len += next.len;
+                    continue;
+                }
             }
+            if let Some(passage) = track.passage(i) {
+                let cut = p.to_sample(track, clip.start);
+                let (from, to) = (p.to_sample(track, passage.start), p.to_sample(track, passage.end));
+                if let Some(last) = before {
+                    let more = sound_len(p, last.asset) - last.source_in - last.len;
+                    last.len += more.clamp(0, to - cut);
+                    last.fade_out = last.end() - from;
+                }
+                if let Some(next) = &mut segment {
+                    let more = next.source_in.clamp(0, cut - from);
+                    next.start -= more;
+                    next.source_in -= more;
+                    next.len += more;
+                    next.fade_in = to - next.start;
+                }
+            }
+            previous = segment.map(|segment| {
+                all.push(segment);
+                all.len() - 1
+            });
         }
     }
     all
+}
+
+/// How much sound a file has, in samples.
+fn sound_len(p: &Project, asset: u32) -> i64 {
+    p.asset(asset).map_or(0, |a| (a.duration_us as i128 * SAMPLE_RATE as i128 / 1_000_000) as i64)
 }
 
 fn continues(a: &Segment, b: &Segment) -> bool {
@@ -151,7 +238,7 @@ fn sound_of(p: &Project, track: &Track, clip: &Clip) -> Option<Segment> {
         Kind::Video if asset.has_audio => start - p.rate().frame_to_sample(clip.start - clip.source_in),
         _ => return None,
     };
-    Some(Segment { clip: clip.id, asset: id, start, len: end - start, source_in })
+    Some(Segment { clip: clip.id, asset: id, start, len: end - start, source_in, fade_in: 0, fade_out: 0 })
 }
 
 #[cfg(test)]
@@ -160,6 +247,174 @@ mod tests {
     use crate::edit::{Command::*, TrackFlag};
     use crate::model::Kind;
     use crate::testkit::*;
+    use crate::time::FrameRate;
+    use crate::transition::Transition;
+
+    /// The clips in the picture, bottom to top and from old to new.
+    fn ids(p: &Project, frame: i64) -> Vec<u32> {
+        layers(p, frame).iter().flat_map(Drawn::layers).map(|l| l.clip).collect()
+    }
+
+    /// Two clips of a two second video that meet at frame 30, with a transition of `len` frames.
+    /// `spare` frames were cut off the end of the first and the start of the second.
+    fn meeting(spare: i64, len: i64) -> (Project, u32, u32) {
+        let mut p = project(fps(30));
+        let v = p.add_asset(Kind::Video, ((30 + spare) * 100_000 + 2) / 3);
+        let w = p.add_asset(Kind::Video, 2_000_000);
+        let t = p.add_track(Kind::Video);
+        let a = p.put(v, t, 0);
+        p.run(TrimEnd { clip: a, at: p.at(30) }).unwrap();
+        let b = p.put(w, t, p.at(90));
+        p.run(TrimStart { clip: b, at: p.at(90 + spare) }).unwrap();
+        p.run(MoveClip { clip: b, track: t, at: p.at(30) }).unwrap();
+        let transition = Some(Transition { kind: TransitionKind::Spin, len });
+        p.run(SetTransition { clip: b, transition }).unwrap();
+        assert_eq!((p.span(a), p.span(b)), ((0, 30, 0), (30, 60 - spare, spare)));
+        (p, a, b)
+    }
+
+    /// The source frames of both clips and how far the transition has got.
+    fn passing(p: &Project, frame: i64) -> Option<(i64, i64, f32)> {
+        let source_frame = |l: &Layer| match l.source {
+            LayerSource::Video { target_us, .. } => (target_us * 3 + 99_999) / 100_000,
+            _ => panic!("no video"),
+        };
+        match &layers(p, frame)[..] {
+            [Drawn::One(_)] => None,
+            [Drawn::Passing { from, to, kind: TransitionKind::Spin, at }] => {
+                Some((source_frame(from), source_frame(to), *at))
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_transition_runs_on_into_what_was_cut_off() {
+        let (p, a, b) = meeting(20, 9);
+        assert_eq!(
+            (ids(&p, 25), ids(&p, 26), ids(&p, 34), ids(&p, 35)),
+            (vec![a], vec![a, b], vec![a, b], vec![b])
+        );
+        for i in 0..9 {
+            let (from, to, at) = passing(&p, 26 + i).unwrap();
+            // The new clip began at source frame 20 and shows four frames from before that.
+            assert_eq!((from, to), (26 + i, 16 + i));
+            assert!((at - (i + 1) as f32 / 10.0).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn a_transition_freezes_where_the_source_ends() {
+        let (p, ..) = meeting(0, 6);
+        let frames: Vec<_> = (27..33).map(|f| passing(&p, f).unwrap()).map(|(a, b, _)| (a, b)).collect();
+        assert_eq!(frames, [(27, 0), (28, 0), (29, 0), (29, 0), (29, 1), (29, 2)]);
+        let (p, ..) = meeting(2, 10);
+        let frames: Vec<_> = (25..35).map(|f| passing(&p, f).unwrap()).map(|(a, b, _)| (a, b)).collect();
+        assert_eq!(frames[..5], [(25, 0), (26, 0), (27, 0), (28, 0), (29, 1)]);
+        assert_eq!(frames[5..], [(30, 2), (31, 3), (31, 4), (31, 5), (31, 6)]);
+    }
+
+    #[test]
+    fn a_clip_that_fades_in_is_upcoming_earlier() {
+        let (p, _, b) = meeting(20, 10);
+        let soon = |frame| upcoming(&p, frame, 5);
+        assert!(soon(19).is_empty());
+        for frame in 20..25 {
+            let [arrival] = &soon(frame)[..] else { panic!("frame {frame}") };
+            assert_eq!((arrival.layer.clip, arrival.kind), (b, Some(TransitionKind::Spin)));
+            // Its first picture comes from before the cut.
+            assert_eq!(arrival.layer.source, LayerSource::Video { asset: 2, target_us: 500_000 });
+        }
+        assert!(soon(25).is_empty(), "on screen already");
+    }
+
+    #[test]
+    fn titles_and_pictures_pass_over_too() {
+        let mut p = project(fps(30));
+        let first = p.run(InsertText { style: style("a"), track: None, at: 0 }).unwrap().unwrap();
+        let track = Some(p.track_of(first));
+        let second = p.run(InsertText { style: style("b"), track, at: p.at(90) }).unwrap().unwrap();
+        let transition = Some(Transition { kind: TransitionKind::Melt, len: 4 });
+        p.run(SetTransition { clip: second, transition }).unwrap();
+        assert_eq!(ids(&p, 89), [first, second]);
+        assert_eq!(ids(&p, 92), [second]);
+    }
+
+    #[test]
+    fn sound_passes_over_with_the_picture() {
+        let (p, a, b) = meeting(20, 10);
+        let [x, y] = &segments(&p)[..] else { panic!() };
+        // From frame 25 to frame 35, both ways.
+        assert_eq!((x.clip, x.start, x.end(), x.source_in), (a, 0, 35 * 1600, 0));
+        assert_eq!((x.fade_in, x.fade_out), (0, 16_000));
+        assert_eq!((y.clip, y.start, y.end(), y.source_in), (b, 25 * 1600, 70 * 1600, 15 * 1600));
+        assert_eq!((y.fade_in, y.fade_out), (16_000, 0));
+    }
+
+    #[test]
+    fn sound_without_anything_to_spare_fades_until_it_ends() {
+        let (p, ..) = meeting(0, 10);
+        let [x, y] = &segments(&p)[..] else { panic!() };
+        assert_eq!((x.end(), x.fade_out), (30 * 1600, 5 * 1600));
+        assert_eq!((y.start, y.source_in, y.fade_in), (30 * 1600, 0, 5 * 1600));
+        let (p, ..) = meeting(2, 10);
+        let [x, y] = &segments(&p)[..] else { panic!() };
+        assert_eq!((x.end(), x.fade_out), (32 * 1600, 7 * 1600));
+        assert_eq!((y.start, y.source_in, y.fade_in), (28 * 1600, 0, 7 * 1600));
+    }
+
+    #[test]
+    fn sound_that_goes_on_is_not_faded() {
+        let mut p = project(ntsc());
+        let v = p.add_asset(Kind::Video, 4_000_000);
+        let t = p.add_track(Kind::Video);
+        let clip = p.put(v, t, 0);
+        let whole = segments(&p);
+        let right = p.run(Split { clip, at: p.at(50) }).unwrap().unwrap();
+        let transition = Some(Transition { kind: TransitionKind::PushUp, len: 20 });
+        p.run(SetTransition { clip: right, transition }).unwrap();
+        assert_eq!(segments(&p), whole);
+    }
+
+    #[test]
+    fn sound_does_not_reach_over_a_whole_clip() {
+        // The picture in the middle lasts one frame, just as long as the first sound runs on.
+        let mut p = project(fps(30));
+        let v = p.add_asset(Kind::Video, 2_000_000);
+        let i = p.add_asset(Kind::Image, 0);
+        let t = p.add_track(Kind::Video);
+        let a = p.put(v, t, 0);
+        p.run(TrimEnd { clip: a, at: p.at(30) }).unwrap();
+        let still = p.put(i, t, p.at(30));
+        p.run(TrimEnd { clip: still, at: p.at(31) }).unwrap();
+        let b = p.put(v, t, p.at(31));
+        p.run(SetTransition {
+            clip: still,
+            transition: Some(Transition { kind: TransitionKind::Blur, len: 9 }),
+        })
+        .unwrap();
+        let first = segments(&p)[0];
+        assert_eq!((first.end(), first.fade_out), (31 * 1600, 1600));
+        p.run(SetTransition { clip: b, transition: Some(Transition { kind: TransitionKind::Blur, len: 9 }) })
+            .unwrap();
+        assert_eq!(segments(&p)[0], first);
+    }
+
+    #[test]
+    fn sound_fades_beside_a_silent_picture() {
+        let mut p = project(fps(30));
+        let v = p.add_asset(Kind::Video, 1_000_000);
+        let i = p.add_asset(Kind::Image, 0);
+        let t = p.add_track(Kind::Video);
+        p.put(i, t, 0);
+        p.put(v, t, p.at(90));
+        p.put(i, t, p.at(120));
+        let transition = Some(Transition { kind: TransitionKind::Blur, len: 10 });
+        p.run(SetTransitions { track: t, transition }).unwrap();
+        let [s] = &segments(&p)[..] else { panic!() };
+        assert_eq!((s.start, s.end()), (90 * 1600, 120 * 1600));
+        assert_eq!((s.fade_in, s.fade_out), (8000, 8000));
+    }
 
     #[test]
     fn layers_follow_track_order() {
@@ -170,14 +425,13 @@ mod tests {
         p.run(TrimStart { clip, at: p.at(3) }).unwrap();
         let pic = p.run(InsertMedia { asset: i, track: None, at: 0 }).unwrap().unwrap();
         let title = p.run(InsertText { style: style("t"), track: None, at: 0 }).unwrap().unwrap();
-        let ids = |p: &Project, f| layers(p, f).iter().map(|l| l.clip).collect::<Vec<_>>();
         assert_eq!(ids(&p, 2), [pic, title]);
         assert_eq!(ids(&p, 10), [clip, pic, title]);
         p.run(MoveTrack { track: p.track_of(title), to: 0 }).unwrap();
         assert_eq!(ids(&p, 10), [title, clip, pic]);
         // Frame 10 of the timeline shows frame 10 of the source: three were cut, three are empty.
-        let LayerSource::Video { asset, target_us } = layers(&p, 10)[1].source.clone() else { panic!() };
-        assert_eq!((asset, target_us), (v, 333_666));
+        let Drawn::One(Layer { source, .. }) = &layers(&p, 10)[1] else { panic!() };
+        assert_eq!(*source, LayerSource::Video { asset: v, target_us: 333_666 });
         p.run(SetTrack { track: p.track_of(pic), flag: TrackFlag::Visible, on: false }).unwrap();
         assert_eq!(ids(&p, 10), [title, clip]);
         p.run(SetTrack { track: p.track_of(clip), flag: TrackFlag::Muted, on: true }).unwrap();
@@ -191,8 +445,8 @@ mod tests {
         let v = p.add_asset(Kind::Video, 1_000_000);
         let t = p.add_track(Kind::Video);
         let (a, b) = (p.put(v, t, 0), p.put(v, t, p.at(30)));
-        assert_eq!(layers(&p, 29)[0].clip, a);
-        assert_eq!(layers(&p, 30)[0].clip, b);
+        assert_eq!(ids(&p, 29), [a]);
+        assert_eq!(ids(&p, 30), [b]);
         assert_eq!(layers(&p, 60), []);
     }
 
@@ -207,13 +461,16 @@ mod tests {
         let i = p.add_asset(Kind::Image, 0);
         let still = p.add_track(Kind::Image);
         let c = p.put(i, still, p.at(34));
-        let clips = |frame, within| upcoming(&p, frame, within).iter().map(|l| l.clip).collect::<Vec<_>>();
+        let clips =
+            |frame, within| upcoming(&p, frame, within).iter().map(|a| a.layer.clip).collect::<Vec<_>>();
         assert!(clips(10, 15).is_empty());
         assert_eq!(clips(21, 15), [b, c]);
         assert_eq!(clips(34, 15), [b]);
         assert!(clips(36, 15).is_empty());
         // Ready for its first frame, which is not the first one of the file.
-        assert_eq!(upcoming(&p, 35, 1)[0].source, LayerSource::Video { asset: v, target_us: 200_000 });
+        let soon = &upcoming(&p, 35, 1)[0];
+        assert_eq!(soon.layer.source, LayerSource::Video { asset: v, target_us: 200_000 });
+        assert_eq!(soon.kind, None);
     }
 
     #[test]

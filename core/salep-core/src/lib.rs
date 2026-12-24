@@ -11,6 +11,7 @@ pub mod plan;
 pub mod resample;
 pub mod store;
 pub mod time;
+pub mod transition;
 pub mod view;
 
 #[cfg(test)]

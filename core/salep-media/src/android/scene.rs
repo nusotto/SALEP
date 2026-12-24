@@ -9,13 +9,14 @@ use std::sync::Arc;
 use glow::HasContext;
 use ndk_sys::AHardwareBuffer;
 use salep_core::model::{Content, Project, TextStyle};
-use salep_core::plan::{fit, layers, place, upcoming, Layer, LayerSource};
+use salep_core::plan::{fit, layers, place, upcoming, Arrival, Drawn, Layer, LayerSource};
+use salep_core::transition::TransitionKind;
 
 use super::still;
 use super::sys::log;
 use super::video::{Image, VideoDecoder};
 use super::window::Window;
-use crate::compositor::{uv_for, Compositor, Crop, DrawItem, EXTERNAL};
+use crate::compositor::{uv_for, Compositor, Crop, DrawItem, Passing, Picture, EXTERNAL, WHOLE};
 use crate::egl::{Gpu, Screen};
 use crate::{Error, Host, Pixels, Result};
 
@@ -168,28 +169,52 @@ impl Scene {
     pub fn draw(&mut self, p: &Project, frame: i64, viewport: (u32, u32)) {
         self.now += 1;
         let canvas = p.composition.size();
-        let layers = layers(p, frame);
-        let on_screen: Vec<u32> = layers.iter().map(|l| l.clip).collect();
-        let items: Vec<DrawItem> =
-            layers.iter().filter_map(|layer| self.item(p, layer, canvas, &on_screen)).collect();
-        self.compositor.draw(canvas, viewport, p.composition.background(), &items);
+        let tracks = layers(p, frame);
+        let on_screen: Vec<u32> = tracks.iter().flat_map(Drawn::layers).map(|l| l.clip).collect();
+        let mut pictures = Vec::new();
+        for track in &tracks {
+            match track {
+                Drawn::One(layer) => {
+                    pictures.extend(self.item(p, layer, canvas, &on_screen).map(Picture::One));
+                }
+                Drawn::Passing { from, to, kind, at } => {
+                    self.prepare(*kind);
+                    let from = self.item(p, from, canvas, &on_screen);
+                    let to = self.item(p, to, canvas, &on_screen);
+                    pictures.push(Picture::Passing(Passing { from, to, kind: *kind, at: *at }));
+                }
+            }
+        }
+        self.compositor.draw(canvas, viewport, p.composition.background(), &pictures);
     }
 
-    /// Gets the clips ready that start soon.
+    fn prepare(&self, kind: TransitionKind) {
+        if let Err(e) = self.compositor.prepare(kind) {
+            log(&format!("transition {kind:?}: {e}"));
+        }
+    }
+
+    /// Gets the clips ready that come into the picture soon.
     pub fn look_ahead(&mut self, p: &Project, frame: i64) {
         let soon = upcoming(p, frame, LOOK_AHEAD);
         if soon.is_empty() {
             return;
         }
-        let mut busy: Vec<u32> = layers(p, frame).iter().map(|l| l.clip).collect();
-        busy.extend(soon.iter().map(|l| l.clip));
-        for layer in soon {
+        let mut busy: Vec<u32> = layers(p, frame).iter().flat_map(Drawn::layers).map(|l| l.clip).collect();
+        busy.extend(soon.iter().map(|a| a.layer.clip));
+        for Arrival { layer, kind } in soon {
+            if let Some(kind) = kind {
+                self.prepare(kind);
+            }
             match layer.source {
                 LayerSource::Video { asset, target_us } => {
+                    // Whoever is on screen now can take over at a cut, but not while it is still
+                    // needed itself.
+                    let free = |v: &Video| kind.is_none() || !busy.contains(&v.clip);
                     let ready = |v: &Video| {
                         v.asset == asset
                             && (v.clip == layer.clip
-                                || matches!(&v.decoder, Decoder::Ready(d) if d.reaches(target_us)))
+                                || matches!(&v.decoder, Decoder::Ready(d) if free(v) && d.reaches(target_us)))
                     };
                     if !self.videos.iter().any(ready) {
                         self.load_video(p, asset, layer.clip, target_us, &busy);
@@ -488,8 +513,6 @@ impl Drop for Scene {
         self.clear();
     }
 }
-
-const WHOLE: [f32; 8] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
 
 /// How much finer text is drawn when it is shown enlarged.
 fn text_scale(permille: i32) -> u32 {

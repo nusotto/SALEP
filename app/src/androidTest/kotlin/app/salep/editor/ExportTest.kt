@@ -12,6 +12,8 @@ import app.salep.editor.core.FrameRate
 import app.salep.editor.core.Kind
 import app.salep.editor.core.Placement
 import app.salep.editor.core.TextStyle
+import app.salep.editor.core.Transition
+import app.salep.editor.core.TransitionKind
 import app.salep.editor.media.ExportState
 import app.salep.editor.media.Exporter
 import java.io.File
@@ -28,6 +30,12 @@ class ExportTest {
     private fun frames(film: File, indices: List<Int>): List<Bitmap> = MediaMetadataRetriever().run {
         setDataSource(film.path)
         indices.map { getFrameAtIndex(it)!! }.also { release() }
+    }
+
+    /** All in one go, which is faster than one by one. */
+    private fun allFrames(film: File): List<Bitmap> = MediaMetadataRetriever().run {
+        setDataSource(film.path)
+        getFramesAtIndex(0, sampleTimes(film, "video/").size).also { release() }
     }
 
     @Test
@@ -50,6 +58,60 @@ class ExportTest {
         val checked = listOf(0, 1, 2, 5, 6, 7, 28, 29, 30, 31, 44, 60, 73, 74)
         val expected = checked.map { f -> (if (f < 30) f else f + 15) * 25 / 30 }
         assertEquals(expected, frames(film, checked).map { it.number() })
+    }
+
+    @Test
+    fun bothClipsRunOnInATransition() {
+        val p = project(320, 180, FrameRate(30, 1))
+        p.passes(10)
+        val film = allFrames(p.export())
+        assertEquals("no longer than without", 90, film.size)
+        fun source(frame: Int) = frame * 25 / 30
+        val expected = mapOf(
+            24 to (source(24) to source(24)),
+            // Into what was cut off on either side.
+            29 to (source(44) to source(29)),
+            30 to (source(45) to source(30)),
+            35 to (source(50) to source(50)),
+            69 to (source(84) to source(84)),
+            // There is nothing before the first picture and nothing after the last.
+            74 to (0 to source(89)),
+            75 to (0 to source(89)),
+            76 to (source(1) to source(89)),
+            80 to (source(5) to source(5)),
+        )
+        assertEquals(expected, expected.mapValues { (frame, _) -> film[frame].numbers() })
+    }
+
+    @Test
+    fun everyTransitionWorksOnThisDevice() {
+        val p = project(320, 180, FrameRate(30, 1))
+        val track = p.apply(Command.AddTrack(Kind.Text))!!
+        val looks = listOf(0xFFC02020 to 0xFFFFFFFF, 0xFF2040C0 to 0xFFFFFF00)
+        val clips = (0..TransitionKind.entries.size).map { i ->
+            val (box, letters) = looks[i % 2]
+            val style = TextStyle("SALEP", size = 300, color = letters, background = box)
+            // Five frames each, put one after the other.
+            p.apply(Command.InsertText(style, track, p.rate.frameToSample(i * 5L)))!!.also {
+                p.apply(Command.TrimEnd(it, p.rate.frameToSample((i + 1) * 5L)))
+            }
+        }
+        // Each is half done on the cut, and over two frames later.
+        TransitionKind.entries.forEachIndexed { i, kind -> p.apply(Command.SetTransition(clips[i + 1], Transition(kind, 3))) }
+        val film = allFrames(p.export())
+        assertEquals(clips.size * 5, film.size)
+        TransitionKind.entries.forEachIndexed { i, kind ->
+            val during = film[(i + 1) * 5]
+            assertTrue("$kind leaves the first", during.differsFrom(film[i * 5 + 3]) > 0.02)
+            assertTrue("$kind is not yet the second", during.differsFrom(film[(i + 1) * 5 + 2]) > 0.02)
+        }
+    }
+
+    /** How much of the picture has another colour. */
+    private fun Bitmap.differsFrom(other: Bitmap): Double {
+        fun Bitmap.all() = IntArray(width * height).also { getPixels(it, 0, width, 0, 0, width, height) }
+        val (here, there) = all() to other.all()
+        return here.indices.count { !near(here[it], there[it], 60) } / here.size.toDouble()
     }
 
     @Test

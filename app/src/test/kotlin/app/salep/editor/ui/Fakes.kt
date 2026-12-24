@@ -1,0 +1,31 @@
+package app.salep.editor.ui
+
+import android.net.Uri
+import android.view.Surface
+import app.salep.editor.core.Asset
+import app.salep.editor.core.EditorSession
+import app.salep.editor.core.Kind
+import app.salep.editor.media.MediaLibrary
+import app.salep.editor.media.PreviewEngine
+
+/** Stands in for decoding: remembers where it was sent and shows nothing. */
+internal open class StillEngine : PreviewEngine {
+    override var frame = 0L
+    override var playing = false
+    override fun setProject(session: EditorSession) = Unit
+    override fun setSurface(surface: Surface?, width: Int, height: Int) = Unit
+    override fun seek(frame: Long) { this.frame = frame }
+    override fun play() { playing = true }
+    override fun pause() { playing = false }
+    override fun rest(on: Boolean) = Unit
+    override fun release() = Unit
+}
+
+/** Stands in for the files on the device. */
+internal class Shelf(private val gone: Set<String> = emptySet(), private val full: Boolean = false) : MediaLibrary {
+    override suspend fun open(uri: Uri): Asset? =
+        if (uri.scheme == "content") Asset(kind = Kind.Audio, uri = "$uri", name = "a", durationUs = 1_000_000) else null
+    override suspend fun isFull() = full
+    override suspend fun isMissing(asset: Asset) = asset.uri in gone
+    override suspend fun nameOf(uri: Uri) = uri.toString()
+}

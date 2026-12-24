@@ -116,6 +116,24 @@ class PreviewTest {
     }
 
     @Test
+    fun aTransitionShowsBothClips() {
+        val p = project(320, 180, FrameRate(30, 1))
+        p.passes(20)
+        show(p)
+        for ((frame, numbers) in listOf(30L to (37 to 25), 29L to (36 to 24), 75L to (0 to 74), 10L to (8 to 8), 45L to (50 to 50))) {
+            main { engine.seek(frame) }
+            waitFor("frame $frame shows $numbers") { picture.get()?.numbers() == numbers }
+        }
+        main { engine.seek(5) }
+        waitFor("ready") { picture.get()?.number() == 4 }
+        main { engine.play() }
+        // The later clip is ahead by what was cut out, which is twelve pictures and more.
+        waitFor("both while playing") { picture.get()?.numbers()?.let { (new, old) -> new in 25..45 && old in 10..32 && new > old + 8 } == true }
+        waitFor("past the transition") { main { engine.frame } > 45 }
+        assertTrue(main { engine.playing })
+    }
+
+    @Test
     fun playingAgainFromTheEndIsNoStop() {
         val p = project(320, 180, FrameRate(60, 1))
         p.apply(Command.InsertText(TextStyle("Salep"), null, 0))

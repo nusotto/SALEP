@@ -2,7 +2,6 @@ package app.salep.editor.ui
 
 import android.net.Uri
 import android.os.Looper
-import android.view.Surface
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toAndroidRect
@@ -65,26 +64,6 @@ import org.robolectric.annotation.Config
 @Config(qualifiers = "tr-w400dp-h860dp-xhdpi")
 class EditorScreenTest {
     @get:Rule val compose = createComposeRule()
-
-    private open class StillEngine : PreviewEngine {
-        override var frame = 0L
-        override var playing = false
-        override fun setProject(session: EditorSession) = Unit
-        override fun setSurface(surface: Surface?, width: Int, height: Int) = Unit
-        override fun seek(frame: Long) { this.frame = frame }
-        override fun play() { playing = true }
-        override fun pause() { playing = false }
-        override fun rest(on: Boolean) = Unit
-        override fun release() = Unit
-    }
-
-    private class Shelf(private val gone: Set<String> = emptySet(), private val full: Boolean = false) : MediaLibrary {
-        override suspend fun open(uri: Uri): Asset? =
-            if (uri.scheme == "content") Asset(kind = Kind.Audio, uri = "$uri", name = "a", durationUs = 1_000_000) else null
-        override suspend fun isFull() = full
-        override suspend fun isMissing(asset: Asset) = asset.uri in gone
-        override suspend fun nameOf(uri: Uri) = uri.toString()
-    }
 
     private val rate = FrameRate(30, 1)
     private var engine: PreviewEngine = StillEngine()

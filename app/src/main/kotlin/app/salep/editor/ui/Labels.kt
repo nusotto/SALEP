@@ -7,6 +7,7 @@ import app.salep.editor.R
 import app.salep.editor.core.FrameRate
 import app.salep.editor.core.Kind
 import app.salep.editor.core.TrackView
+import app.salep.editor.core.TransitionKind
 import java.text.DecimalFormatSymbols
 import java.util.Locale
 
@@ -37,3 +38,40 @@ fun TrackView.label(): String = stringResource(
     },
     number,
 )
+
+@get:StringRes
+val TransitionKind.label: Int
+    get() = when (this) {
+        TransitionKind.Crossfade -> R.string.transition_crossfade
+        TransitionKind.FadeBlack -> R.string.transition_fade_black
+        TransitionKind.FadeWhite -> R.string.transition_fade_white
+        TransitionKind.Blur -> R.string.transition_blur
+        TransitionKind.PushLeft -> R.string.transition_push_left
+        TransitionKind.PushRight -> R.string.transition_push_right
+        TransitionKind.PushUp -> R.string.transition_push_up
+        TransitionKind.PushDown -> R.string.transition_push_down
+        TransitionKind.WipeLeft -> R.string.transition_wipe_left
+        TransitionKind.WipeRight -> R.string.transition_wipe_right
+        TransitionKind.WipeUp -> R.string.transition_wipe_up
+        TransitionKind.WipeDown -> R.string.transition_wipe_down
+        TransitionKind.Circle -> R.string.transition_circle
+        TransitionKind.Clock -> R.string.transition_clock
+        TransitionKind.Door -> R.string.transition_door
+        TransitionKind.Blinds -> R.string.transition_blinds
+        TransitionKind.Zoom -> R.string.transition_zoom
+        TransitionKind.Spin -> R.string.transition_spin
+        TransitionKind.Pixelate -> R.string.transition_pixelate
+        TransitionKind.Dissolve -> R.string.transition_dissolve
+        TransitionKind.Bounce -> R.string.transition_bounce
+        TransitionKind.Jelly -> R.string.transition_jelly
+        TransitionKind.Melt -> R.string.transition_melt
+        TransitionKind.Blink -> R.string.transition_blink
+        TransitionKind.Tumble -> R.string.transition_tumble
+        TransitionKind.Fling -> R.string.transition_fling
+        TransitionKind.Leaf -> R.string.transition_leaf
+        TransitionKind.Twirl -> R.string.transition_twirl
+        TransitionKind.Nail -> R.string.transition_nail
+        TransitionKind.Page -> R.string.transition_page
+        TransitionKind.Fold -> R.string.transition_fold
+        TransitionKind.Shatter -> R.string.transition_shatter
+    }

@@ -81,6 +81,7 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit, onExport: (() -> Unit)
     }
     BackHandler(enabled = vm.editingText, onBack = vm::closeText)
     BackHandler(enabled = vm.typingTime, onBack = vm::stopTypingTime)
+    BackHandler(enabled = vm.editedCut != EditorViewModel.NONE, onBack = vm::closeCut)
 
     val bars = WindowInsets.systemBars.union(WindowInsets.displayCutout)
     BoxWithConstraints(Modifier.fillMaxSize().background(Palette.Ground).windowInsetsPadding(bars)) {
@@ -110,9 +111,13 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit, onExport: (() -> Unit)
 private fun Workbench(vm: EditorViewModel, view: ProjectView, modifier: Modifier) {
     val clip = view.clip(vm.selected)
     val style = clip?.style
+    val cut = view.clip(vm.editedCut)?.cut
     Column(modifier) {
         if (vm.editingText && clip != null && style != null) {
             TextPanel(vm, view, clip, style)
+        } else if (cut != null) {
+            TransitionPanel(vm, view, cut, Modifier.weight(1f))
+            NoticeStrip(vm)
         } else {
             Overview(vm, view)
             Timeline(vm, view, Modifier.weight(1f))
@@ -248,6 +253,9 @@ private fun Toolbar(vm: EditorViewModel, view: ProjectView) {
                 if (fine) R.string.ms_forward else R.string.frame_forward,
             ) { vm.nudge(1) }
             if (clip.style != null) Tool(Icons.Pencil, R.string.edit_text_short, R.string.edit_text, onClick = vm::editText)
+            if (view.cutsOf(clip.id).isNotEmpty()) {
+                Tool(Icons.Transition, R.string.transition, R.string.transition_of_clip, onClick = vm::editNearestCut)
+            }
             Tool(Icons.Trash, R.string.delete, R.string.delete_clip, onClick = vm::deleteSelected)
         }
     }

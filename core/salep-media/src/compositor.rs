@@ -1,12 +1,13 @@
 //! Draws layers onto the canvas. The preview and the exported film both come from here.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 
 use glow::HasContext;
 use salep_core::plan::Quad;
+use salep_core::transition::TransitionKind;
 
-use crate::Error;
+use crate::{transitions, Error};
 
 /// What a camera or decoder produces; needs its own kind of sampler.
 pub const EXTERNAL: u32 = 0x8D65;
@@ -19,6 +20,21 @@ pub struct DrawItem {
     pub external: bool,
     /// Where the corners of the quad look in the texture, in the order of [`uv_for`].
     pub uv: [f32; 8],
+}
+
+/// What one track adds to the canvas.
+pub enum Picture {
+    One(DrawItem),
+    Passing(Passing),
+}
+
+/// Two layers on the way from one to the other. Either may be missing.
+pub struct Passing {
+    pub from: Option<DrawItem>,
+    pub to: Option<DrawItem>,
+    pub kind: TransitionKind,
+    /// From 0, only the old one, to 1.
+    pub at: f32,
 }
 
 /// Left, top, right and bottom.
@@ -74,11 +90,30 @@ void main() {
 const POSITION: u32 = 0;
 const CORNER: u32 = 1;
 
+/// Texture corners that show all of a texture.
+pub const WHOLE: [f32; 8] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+
+/// The program for one kind of transition.
+struct Mix {
+    kind: TransitionKind,
+    /// `None` when this GPU does not take it, which leaves a plain cut.
+    program: Option<glow::Program>,
+}
+
+/// A canvas of its own for one layer of a transition.
+struct Aside {
+    buffer: glow::Framebuffer,
+    texture: glow::Texture,
+    size: (u32, u32),
+}
+
 pub struct Compositor {
     gl: Rc<glow::Context>,
     picture: glow::Program,
     /// Built on first use, because it needs an extension that only video asks for.
     video: OnceCell<Option<glow::Program>>,
+    mixes: RefCell<Vec<Mix>>,
+    asides: RefCell<Vec<Aside>>,
     corners: glow::Buffer,
     layout: glow::VertexArray,
 }
@@ -96,36 +131,149 @@ impl Compositor {
                 gl.enable_vertex_attrib_array(slot);
                 gl.vertex_attrib_pointer_f32(slot, 2, glow::FLOAT, false, 16, offset);
             }
-            Ok(Self { gl, picture, video: OnceCell::new(), corners, layout })
+            let (mixes, asides) = (RefCell::default(), RefCell::default());
+            Ok(Self { gl, picture, video: OnceCell::new(), mixes, asides, corners, layout })
         }
     }
 
-    /// Draws `items` bottom to top. Positions are canvas pixels; the canvas fills the viewport.
-    pub fn draw(&self, canvas: (u32, u32), viewport: (u32, u32), background: u32, items: &[DrawItem]) {
+    /// Draws `pictures` bottom to top. Positions are canvas pixels; the canvas fills the viewport.
+    pub fn draw(&self, canvas: (u32, u32), viewport: (u32, u32), background: u32, pictures: &[Picture]) {
         let gl = &self.gl;
         let part = |shift: u32| (background >> shift & 0xFF) as f32 / 255.0;
         unsafe {
             gl.viewport(0, 0, viewport.0 as i32, viewport.1 as i32);
-            gl.clear_color(part(16), part(8), part(0), 1.0);
-            gl.clear(glow::COLOR_BUFFER_BIT);
             gl.enable(glow::BLEND);
             gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
             gl.active_texture(glow::TEXTURE0);
             gl.bind_vertex_array(Some(self.layout));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.corners));
-            for item in items {
-                let (program, target) = if item.external {
-                    let Some(video) = self.video_program() else { continue };
-                    (video, EXTERNAL)
-                } else {
-                    (self.picture, glow::TEXTURE_2D)
-                };
-                gl.use_program(Some(program));
-                gl.bind_texture(target, Some(item.texture));
-                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &corners(canvas, item), glow::STREAM_DRAW);
-                gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+            // Before anything else, as phones pay dearly for coming back to a half-drawn canvas.
+            self.draw_aside(canvas, viewport, pictures);
+            gl.clear_color(part(16), part(8), part(0), 1.0);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+            let mut asides = 0;
+            for picture in pictures {
+                match picture {
+                    Picture::One(item) => self.draw_item(canvas, item),
+                    Picture::Passing(passing) => {
+                        self.draw_passing(canvas, passing, asides);
+                        asides += 2;
+                    }
+                }
             }
         }
+    }
+
+    /// Gets a kind of transition ready, so that its first frame is not late. Fails once if the GPU
+    /// does not take it; from then on it is a plain cut.
+    pub fn prepare(&self, kind: TransitionKind) -> Result<(), Error> {
+        let mut mixes = self.mixes.borrow_mut();
+        if mixes.iter().any(|m| m.kind == kind) {
+            return Ok(());
+        }
+        let built = unsafe { program(&self.gl, &transitions::source(kind)) };
+        let (program, result) = match built {
+            Ok(program) => (Some(program), Ok(())),
+            Err(e) => (None, Err(e)),
+        };
+        mixes.push(Mix { kind, program });
+        result
+    }
+
+    /// Draws one layer onto the current target.
+    unsafe fn draw_item(&self, canvas: (u32, u32), item: &DrawItem) {
+        let (program, target) = if item.external {
+            let Some(video) = self.video_program() else { return };
+            (video, EXTERNAL)
+        } else {
+            (self.picture, glow::TEXTURE_2D)
+        };
+        self.gl.use_program(Some(program));
+        self.gl.bind_texture(target, Some(item.texture));
+        self.draw_quad(canvas, item.quad, item.uv);
+    }
+
+    unsafe fn draw_quad(&self, canvas: (u32, u32), quad: Quad, uv: [f32; 8]) {
+        let corners = corners(canvas, quad, uv);
+        self.gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &corners, glow::STREAM_DRAW);
+        self.gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+    }
+
+    /// Draws both layers of every transition on canvases of their own, in the order in which they
+    /// come up.
+    unsafe fn draw_aside(&self, canvas: (u32, u32), viewport: (u32, u32), pictures: &[Picture]) {
+        let gl = &self.gl;
+        let passing = || {
+            pictures.iter().filter_map(|p| match p {
+                Picture::Passing(passing) => Some(passing),
+                Picture::One(_) => None,
+            })
+        };
+        if passing().next().is_none() {
+            return;
+        }
+        let target = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
+        let mut asides = self.asides.borrow_mut();
+        let layers = passing().flat_map(|p| [(p.kind, &p.from), (p.kind, &p.to)]);
+        for (i, (kind, layer)) in layers.enumerate() {
+            if asides.get(i).is_none_or(|a| a.size != viewport) {
+                let Ok(aside) = Aside::new(gl, viewport) else {
+                    // What is left there shows something else, or in another size.
+                    let kept = asides.len().min(i);
+                    asides.drain(kept..).for_each(|a| a.delete(gl));
+                    break;
+                };
+                if i < asides.len() {
+                    std::mem::replace(&mut asides[i], aside).delete(gl);
+                } else {
+                    asides.push(aside);
+                }
+            }
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(asides[i].buffer));
+            gl.clear_color(0.0, 0.0, 0.0, 0.0);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+            if let Some(item) = layer {
+                self.draw_item(canvas, item);
+            }
+            gl.bind_texture(glow::TEXTURE_2D, Some(asides[i].texture));
+            let smaller = if transitions::looks_from_afar(kind) {
+                gl.generate_mipmap(glow::TEXTURE_2D);
+                glow::LINEAR_MIPMAP_LINEAR
+            } else {
+                glow::LINEAR
+            };
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, smaller as i32);
+        }
+        gl.bind_framebuffer(glow::FRAMEBUFFER, target);
+    }
+
+    /// Mixes two layers that were drawn aside. `first` counts them.
+    unsafe fn draw_passing(&self, canvas: (u32, u32), passing: &Passing, first: usize) {
+        let gl = &self.gl;
+        // What went wrong was told to whoever prepared it.
+        let _ = self.prepare(passing.kind);
+        let mixes = self.mixes.borrow();
+        let program = mixes.iter().find(|m| m.kind == passing.kind).and_then(|m| m.program);
+        let asides = self.asides.borrow();
+        let (Some(program), Some([from, to])) = (program, asides.get(first..first + 2)) else {
+            let nearer = if passing.at < 0.5 { &passing.from } else { &passing.to };
+            if let Some(item) = nearer {
+                self.draw_item(canvas, item);
+            }
+            return;
+        };
+        gl.use_program(Some(program));
+        let place = |name| gl.get_uniform_location(program, name);
+        gl.uniform_1_i32(place("first").as_ref(), 0);
+        gl.uniform_1_i32(place("second").as_ref(), 1);
+        gl.uniform_1_f32(place("at").as_ref(), passing.at);
+        gl.uniform_1_f32(place("ratio").as_ref(), canvas.0 as f32 / canvas.1 as f32);
+        gl.active_texture(glow::TEXTURE1);
+        gl.bind_texture(glow::TEXTURE_2D, Some(to.texture));
+        gl.active_texture(glow::TEXTURE0);
+        gl.bind_texture(glow::TEXTURE_2D, Some(from.texture));
+        let all = Quad { x: 0.0, y: 0.0, w: canvas.0 as f32, h: canvas.1 as f32 };
+        self.draw_quad(canvas, all, WHOLE);
     }
 
     /// Makes a texture from RGBA rows, smooth at any smaller size.
@@ -178,20 +326,53 @@ impl Drop for Compositor {
             if let Some(Some(video)) = self.video.get() {
                 self.gl.delete_program(*video);
             }
+            for program in self.mixes.take().into_iter().filter_map(|m| m.program) {
+                self.gl.delete_program(program);
+            }
+            for aside in self.asides.take() {
+                aside.delete(&self.gl);
+            }
             self.gl.delete_buffer(self.corners);
             self.gl.delete_vertex_array(self.layout);
         }
     }
 }
 
+impl Aside {
+    unsafe fn new(gl: &glow::Context, size: (u32, u32)) -> Result<Self, Error> {
+        let texture = gl.create_texture().map_err(Error)?;
+        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+        let (w, h) = (size.0 as i32, size.1 as i32);
+        let nothing = glow::PixelUnpackData::Slice(None);
+        let (format, kind) = (glow::RGBA, glow::UNSIGNED_BYTE);
+        gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w, h, 0, format, kind, nothing);
+        smooth(gl, glow::TEXTURE_2D, glow::LINEAR);
+        let buffer = gl.create_framebuffer().map_err(Error)?;
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(buffer));
+        let slot = glow::COLOR_ATTACHMENT0;
+        gl.framebuffer_texture_2d(glow::FRAMEBUFFER, slot, glow::TEXTURE_2D, Some(texture), 0);
+        let aside = Self { buffer, texture, size };
+        if gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE {
+            aside.delete(gl);
+            return Err(Error::new("no room to draw a transition"));
+        }
+        Ok(aside)
+    }
+
+    unsafe fn delete(self, gl: &glow::Context) {
+        gl.delete_framebuffer(self.buffer);
+        gl.delete_texture(self.texture);
+    }
+}
+
 /// Position and texture corner of each vertex, ready for the GPU.
-fn corners(canvas: (u32, u32), item: &DrawItem) -> [u8; 64] {
-    let Quad { x, y, w, h } = item.quad;
+fn corners(canvas: (u32, u32), quad: Quad, uv: [f32; 8]) -> [u8; 64] {
+    let Quad { x, y, w, h } = quad;
     let mut bytes = [0; 64];
     let mut out = bytes.chunks_exact_mut(4);
     for (i, (px, py)) in [(x, y), (x + w, y), (x, y + h), (x + w, y + h)].into_iter().enumerate() {
         let position = [px / canvas.0 as f32 * 2.0 - 1.0, 1.0 - py / canvas.1 as f32 * 2.0];
-        for value in position.into_iter().chain([item.uv[2 * i], item.uv[2 * i + 1]]) {
+        for value in position.into_iter().chain([uv[2 * i], uv[2 * i + 1]]) {
             if let Some(slot) = out.next() {
                 slot.copy_from_slice(&value.to_ne_bytes());
             }
@@ -232,79 +413,13 @@ unsafe fn program(gl: &glow::Context, fragment: &str) -> Result<glow::Program, E
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::egl::Gpu;
-
-    const RED: [u8; 4] = [255, 0, 0, 255];
-    const GREEN: [u8; 4] = [0, 255, 0, 255];
-    const BLUE: [u8; 4] = [0, 0, 255, 255];
-    const WHITE: [u8; 4] = [255; 4];
-    const BLACK: [u8; 4] = [0, 0, 0, 255];
-
-    /// A canvas drawn into a buffer that the test can look at.
-    struct Stage {
-        compositor: Compositor,
-        gpu: Gpu,
-        size: (u32, u32),
-    }
-
-    impl Stage {
-        fn new(size: (u32, u32)) -> Self {
-            let gpu = Gpu::new().expect("a software GPU");
-            unsafe {
-                let gl = gpu.gl();
-                let (buffer, colour) = (gl.create_framebuffer().unwrap(), gl.create_renderbuffer().unwrap());
-                gl.bind_renderbuffer(glow::RENDERBUFFER, Some(colour));
-                gl.renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, size.0 as i32, size.1 as i32);
-                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(buffer));
-                gl.framebuffer_renderbuffer(
-                    glow::FRAMEBUFFER,
-                    glow::COLOR_ATTACHMENT0,
-                    glow::RENDERBUFFER,
-                    Some(colour),
-                );
-            }
-            Self { compositor: Compositor::new(gpu.gl().clone()).unwrap(), gpu, size }
-        }
-
-        fn picture(&self, w: u32, h: u32, pixels: &[[u8; 4]]) -> glow::Texture {
-            self.compositor.upload(w, h, &pixels.concat()).unwrap()
-        }
-
-        fn draw(&self, canvas: (u32, u32), items: &[DrawItem]) {
-            self.compositor.draw(canvas, self.size, 0xFF00_0000, items);
-        }
-
-        /// The colour at a point counted from the top left.
-        fn at(&self, x: u32, y: u32) -> [u8; 4] {
-            let mut pixel = [0; 4];
-            unsafe {
-                self.gpu.gl().read_pixels(
-                    x as i32,
-                    (self.size.1 - 1 - y) as i32,
-                    1,
-                    1,
-                    glow::RGBA,
-                    glow::UNSIGNED_BYTE,
-                    glow::PixelPackData::Slice(Some(&mut pixel)),
-                );
-            }
-            pixel
-        }
-    }
-
-    fn quad(x: f32, y: f32, w: f32, h: f32) -> Quad {
-        Quad { x, y, w, h }
-    }
-
-    fn item(texture: glow::Texture, quad: Quad) -> DrawItem {
-        DrawItem { quad, texture, external: false, uv: uv_for((0, 0, 1, 1), (1, 1), 0) }
-    }
+    use crate::stage::*;
 
     #[test]
     fn later_layers_cover_earlier_ones() {
         let s = Stage::new((40, 20));
         let (red, blue) = (s.picture(1, 1, &[RED]), s.picture(1, 1, &[BLUE]));
-        s.draw((40, 20), &[item(red, quad(0.0, 0.0, 30.0, 20.0)), item(blue, quad(20.0, 0.0, 20.0, 10.0))]);
+        s.draw((40, 20), &[one(red, quad(0.0, 0.0, 30.0, 20.0)), one(blue, quad(20.0, 0.0, 20.0, 10.0))]);
         assert_eq!(s.at(5, 5), RED);
         assert_eq!(s.at(25, 5), BLUE, "the overlap belongs to the upper layer");
         assert_eq!(s.at(25, 15), RED);
@@ -318,10 +433,10 @@ mod tests {
         let shade = s.picture(1, 1, &[[0, 0, 0, 128]]);
         let glow = s.picture(1, 1, &[[64, 0, 0, 64]]);
         let all = quad(0.0, 0.0, 10.0, 10.0);
-        s.draw((10, 10), &[item(white, all), item(shade, all)]);
+        s.draw((10, 10), &[one(white, all), one(shade, all)]);
         assert!(s.at(5, 5)[..3].iter().all(|c| c.abs_diff(127) <= 1), "{:?}", s.at(5, 5));
         // The colours arrive multiplied by their alpha already.
-        s.draw((10, 10), &[item(glow, all)]);
+        s.draw((10, 10), &[one(glow, all)]);
         assert!(s.at(5, 5)[0].abs_diff(64) <= 1, "{:?}", s.at(5, 5));
         assert_eq!(s.at(5, 5)[3], 255, "the canvas itself stays opaque");
     }
@@ -333,7 +448,7 @@ mod tests {
         let corners = |rotation| {
             let uv = uv_for((0, 0, 2, 2), (2, 2), rotation);
             let all = quad(0.0, 0.0, 40.0, 40.0);
-            s.draw((40, 40), &[DrawItem { quad: all, texture: four, external: false, uv }]);
+            s.draw((40, 40), &[Picture::One(DrawItem { quad: all, texture: four, external: false, uv })]);
             [s.at(2, 2), s.at(37, 2), s.at(2, 37), s.at(37, 37)]
         };
         assert_eq!(corners(0), [RED, GREEN, BLUE, WHITE]);
@@ -351,7 +466,12 @@ mod tests {
         let uv = uv_for((0, 0, 4, 2), (6, 2), 0);
         s.draw(
             (60, 20),
-            &[DrawItem { quad: quad(0.0, 0.0, 60.0, 20.0), texture: padded, external: false, uv }],
+            &[Picture::One(DrawItem {
+                quad: quad(0.0, 0.0, 60.0, 20.0),
+                texture: padded,
+                external: false,
+                uv,
+            })],
         );
         for x in [0, 30, 59] {
             assert_eq!(s.at(x, 10), RED, "column {x}");
@@ -363,9 +483,79 @@ mod tests {
         // A 400 × 200 canvas shown on 40 × 20 pixels.
         let s = Stage::new((40, 20));
         let red = s.picture(1, 1, &[RED]);
-        s.draw((400, 200), &[item(red, quad(-500.0, -50.0, 600.0, 150.0))]);
+        s.draw((400, 200), &[one(red, quad(-500.0, -50.0, 600.0, 150.0))]);
         assert_eq!(s.at(9, 9), RED);
         assert_eq!(s.at(10, 9), BLACK);
         assert_eq!(s.at(9, 10), BLACK);
+    }
+
+    #[test]
+    fn a_transition_mixes_only_its_own_two_pictures() {
+        let s = Stage::new((40, 20));
+        let [red, green, blue, white] = [RED, GREEN, BLUE, WHITE].map(|c| s.picture(1, 1, &[c]));
+        let (left, right) = (quad(0.0, 0.0, 20.0, 20.0), quad(20.0, 0.0, 20.0, 20.0));
+        let half = |from, to, quad| {
+            Picture::Passing(Passing {
+                from: Some(item(from, quad)),
+                to: Some(item(to, quad)),
+                kind: TransitionKind::Crossfade,
+                at: 0.5,
+            })
+        };
+        let below = one(white, quad(0.0, 0.0, 40.0, 10.0));
+        s.draw((40, 20), &[below, half(red, green, left), half(blue, blue, right)]);
+        let mixed = s.at(5, 5);
+        assert!(mixed[0].abs_diff(128) <= 1 && mixed[1].abs_diff(128) <= 1 && mixed[2] == 0, "{mixed:?}");
+        assert_eq!(s.at(30, 5), BLUE);
+        // Placed on half of the canvas, they leave the other half to the tracks below.
+        let below = one(white, quad(0.0, 0.0, 40.0, 10.0));
+        s.draw((40, 20), &[below, half(red, green, left)]);
+        assert_eq!((s.at(30, 5), s.at(30, 15)), (WHITE, BLACK));
+    }
+
+    #[test]
+    fn a_transition_from_or_to_a_missing_picture_still_plays() {
+        let s = Stage::new((10, 10));
+        let red = s.picture(1, 1, &[RED]);
+        let all = quad(0.0, 0.0, 10.0, 10.0);
+        let kind = TransitionKind::WipeRight;
+        s.draw(
+            (10, 10),
+            &[Picture::Passing(Passing { from: Some(item(red, all)), to: None, kind, at: 0.5 })],
+        );
+        assert_eq!((s.at(1, 5), s.at(8, 5)), (BLACK, RED));
+    }
+
+    #[test]
+    fn transitions_follow_the_size_of_the_screen() {
+        let mut s = Stage::new((80, 40));
+        let (red, blue) = (s.picture(1, 1, &[RED]), s.picture(1, 1, &[BLUE]));
+        let all = quad(0.0, 0.0, 800.0, 400.0);
+        let kind = TransitionKind::PushRight;
+        for size in [(40, 20), (80, 40), (20, 10)] {
+            s.size = size;
+            let (from, to) = (Some(item(red, all)), Some(item(blue, all)));
+            s.draw((800, 400), &[Picture::Passing(Passing { from, to, kind, at: 0.5 })]);
+            assert_eq!(s.at(size.0 / 4, size.1 / 2), BLUE, "{size:?}");
+            assert_eq!(s.at(size.0 * 3 / 4, size.1 / 2), RED, "{size:?}");
+        }
+    }
+
+    #[test]
+    fn without_room_for_a_transition_it_is_a_plain_cut() {
+        let mut s = Stage::new((40, 20));
+        let [red, green, blue, white] = [RED, GREEN, BLUE, WHITE].map(|c| s.picture(1, 1, &[c]));
+        let all = quad(0.0, 0.0, 40.0, 20.0);
+        let kind = TransitionKind::Crossfade;
+        let passing = |from, to, at| {
+            [Picture::Passing(Passing { from: Some(item(from, all)), to: Some(item(to, all)), kind, at })]
+        };
+        s.draw((40, 20), &passing(red, green, 0.5));
+        // No GPU has textures this wide.
+        s.size = (1 << 20, 20);
+        for (at, colour) in [(0.4, BLUE), (0.6, WHITE)] {
+            s.draw((40, 20), &passing(blue, white, at));
+            assert_eq!(s.at(5, 5), colour);
+        }
     }
 }

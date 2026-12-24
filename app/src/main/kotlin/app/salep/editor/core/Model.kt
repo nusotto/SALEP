@@ -84,6 +84,47 @@ enum class TrackFlag {
     @SerialName("subframe") Subframe,
 }
 
+/** The ways to pass over from one clip to the next. Directions say where things move. */
+@Serializable
+enum class TransitionKind {
+    @SerialName("crossfade") Crossfade,
+    @SerialName("fadeBlack") FadeBlack,
+    @SerialName("fadeWhite") FadeWhite,
+    @SerialName("blur") Blur,
+    @SerialName("pushLeft") PushLeft,
+    @SerialName("pushRight") PushRight,
+    @SerialName("pushUp") PushUp,
+    @SerialName("pushDown") PushDown,
+    @SerialName("wipeLeft") WipeLeft,
+    @SerialName("wipeRight") WipeRight,
+    @SerialName("wipeUp") WipeUp,
+    @SerialName("wipeDown") WipeDown,
+    @SerialName("circle") Circle,
+    @SerialName("clock") Clock,
+    @SerialName("door") Door,
+    @SerialName("blinds") Blinds,
+    @SerialName("zoom") Zoom,
+    @SerialName("spin") Spin,
+    @SerialName("pixelate") Pixelate,
+    @SerialName("dissolve") Dissolve,
+    @SerialName("bounce") Bounce,
+    @SerialName("jelly") Jelly,
+    @SerialName("melt") Melt,
+    @SerialName("blink") Blink,
+    @SerialName("tumble") Tumble,
+    @SerialName("fling") Fling,
+    @SerialName("leaf") Leaf,
+    @SerialName("twirl") Twirl,
+    @SerialName("nail") Nail,
+    @SerialName("page") Page,
+    @SerialName("fold") Fold,
+    @SerialName("shatter") Shatter,
+}
+
+/** What to ask for: [len] is in frames. */
+@Serializable
+data class Transition(val kind: TransitionKind, val len: Long)
+
 /** Colours are ARGB. [size] is in thousandths of the canvas height. */
 @Serializable
 data class TextStyle(
@@ -168,6 +209,14 @@ sealed interface Command {
 
     @Serializable @SerialName("setPlacement")
     data class SetPlacement(val clip: Int, val placement: Placement) : Command
+
+    /** How the picture passes over to [clip] from the one before; null for a plain cut. */
+    @Serializable @SerialName("setTransition")
+    data class SetTransition(val clip: Int, val transition: Transition?) : Command
+
+    /** The same for every cut on [track]. */
+    @Serializable @SerialName("setTransitions")
+    data class SetTransitions(val track: Int, val transition: Transition?) : Command
 }
 
 @Serializable
@@ -189,6 +238,13 @@ data class ProjectView(
     fun clip(id: Int): ClipView? = tracks.firstNotNullOfOrNull { t -> t.clips.find { it.id == id } }
 
     fun trackOf(clip: Int): TrackView? = tracks.find { t -> t.clips.any { it.id == clip } }
+
+    /** The clips at whose start [clip] touches another one, which are itself and the next. */
+    fun cutsOf(clip: Int): List<ClipView> {
+        val clips = trackOf(clip)?.clips ?: return emptyList()
+        val at = clips.indexOfFirst { it.id == clip }
+        return listOfNotNull(clips[at], clips.getOrNull(at + 1)).filter { it.cut != null }
+    }
 
     fun asset(id: Int?): Asset? = assets.find { it.id == id }
 
@@ -216,4 +272,14 @@ data class ClipView(
     val asset: Int? = null,
     val style: TextStyle? = null,
     val placement: Placement,
+    /** The cut to the clip before, if the two touch and are to be seen. */
+    val cut: CutView? = null,
 )
+
+/** A transition can last up to [longest] frames here. */
+@Serializable
+data class CutView(val longest: Long, val transition: PlayedTransition? = null)
+
+/** A transition as it plays, which is shorter than asked for between short clips. */
+@Serializable
+data class PlayedTransition(val kind: TransitionKind, val len: Long, val startSample: Long, val endSample: Long)

@@ -6,6 +6,7 @@ Android için kare hassasiyetinde, çok kanallı bir video düzenleyici. Zaman �
 - Video, görsel, metin ve ses için istediğin kadar kanal ekler, sürükleyerek sıralar, gizler, kilitler, sessize alırsın.
 - Cetvele dokunarak o ana gider, bütün videoyu gösteren şeritle uzağa atlar, düğmelerle kare kare ilerler ya da süreye dokunup gideceğin zamanı yazarsın. Çizgi, yakınındaki kesimlere tutunur.
 - Klipleri kaydırır, uyumlu kanallar arasında taşır, böler, iki ucundan kırparsın.
+- Yan yana iki klibin arasındaki düğmeden 32 hazır geçişten birini seçersin: yumuşak, itme ve silme, şekiller, hareketli, üç boyutlu ve komik. Üç boyutlularda eski görüntü takla atar, fırlar, sayfa gibi çevrilir ya da cam gibi kırılır; yenisi arkasından çıkar. Süresini ayarlar, istersen kanaldaki bütün kesimlere uygularsın. Videonun süresi değişmez.
 - "Hizala" açıkken her şey karelere oturur. Kapalıyken görüntü yine karelerde kalır, ses serbest kalır. Tek bir ses kanalını kare aralarına da açabilirsin.
 - Sonucu H.264 ve AAC içeren bir MP4 olarak Movies/SALEP klasörüne kaydeder.
 
@@ -61,5 +62,7 @@ Ayrıntılar: [tasarım](docs/superpowers/specs/2026-12-24-salep-editor-design.m
 - Dosyalar projeye kopyalanmaz. Asıl dosya silinirse klip "Dosya bulunamadı" der ve çıktı başlamaz.
 - Android, SALEP'in seçtiğin en çok 512 dosyaya erişimini hatırlar. Kullanılmayanlar proje kapanınca ve silinince bırakılır. Sınıra gelince uygulama uyarır.
 - Android, arka planda çıktı almaya günde birkaç saat izin verir. Süre dolunca çıktı durur ve uygulama nedenini söyler.
+- Geçiş, kliplerin kırpılmış kısmını gösterir. O kısım yoksa ilk ya da son kare donar. Bölünüp hiç kırpılmamış bir klibin iki yarısı arasında çapraz geçiş ve silme görünmez, çünkü iki yanda aynı görüntü sürer.
+- Geçiş sırasında iki video birden çözülür. Yavaş telefonlarda önizleme o anda kare atlayabilir; çıktı hiç kare atlamaz.
 - HDR videolar SDR'ye çevrilir. Çevirmeyi desteklemeyen cihazlarda renkler soluk görünebilir.
 - Aynı karede üst üste altıdan fazla video, telefonun kod çözücü sınırına takılabilir.
