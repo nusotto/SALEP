@@ -11,6 +11,7 @@ pub mod egl;
 pub mod loss;
 pub mod quality;
 pub mod ring;
+pub mod state;
 
 #[cfg(target_os = "android")]
 mod android;

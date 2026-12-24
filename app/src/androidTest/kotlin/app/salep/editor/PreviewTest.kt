@@ -116,6 +116,33 @@ class PreviewTest {
     }
 
     @Test
+    fun playingAgainFromTheEndIsNoStop() {
+        val p = project(320, 180, FrameRate(60, 1))
+        p.apply(Command.InsertText(TextStyle("Salep"), null, 0))
+        show(p)
+        repeat(3) { round ->
+            main { engine.seek(180) }
+            waitFor("at the end") { main { engine.frame } == 180L }
+            Thread.sleep(200)
+            // The screen stops following as soon as it hears that playing is over.
+            main {
+                engine.seek(0)
+                engine.play()
+                val end = SystemClock.elapsedRealtime() + 30_000
+                var last = 0L
+                while (last < 30) {
+                    assertTrue("round $round: stopped at $last", engine.playing)
+                    val frame = engine.frame
+                    assertTrue("round $round: from $last to $frame", frame in last..last + 60)
+                    assertTrue("round $round: stuck at $frame", SystemClock.elapsedRealtime() < end)
+                    last = frame
+                    Thread.sleep(1)
+                }
+            }
+        }
+    }
+
+    @Test
     fun pausingHoldsThePicture() {
         val p = project(320, 180, FrameRate(30, 1))
         p.put("counter.mp4", 0)

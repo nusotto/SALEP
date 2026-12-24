@@ -1,6 +1,5 @@
 //! The preview: one thread that owns the GPU and follows the speaker.
 
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -15,6 +14,7 @@ use super::speaker::Speaker;
 use super::sys::log;
 use super::window::Window;
 use crate::egl::Screen;
+use crate::state::State;
 use crate::Host;
 
 enum Message {
@@ -27,12 +27,6 @@ enum Message {
     /// Whether to leave the decoders to somebody else for a while.
     Rest(bool, SyncSender<()>),
     Quit,
-}
-
-#[derive(Default)]
-struct State {
-    frame: AtomicI64,
-    playing: AtomicBool,
 }
 
 pub struct Preview {
@@ -56,11 +50,11 @@ impl Preview {
     }
 
     pub fn frame(&self) -> i64 {
-        self.state.frame.load(Ordering::Relaxed)
+        self.state.frame()
     }
 
     pub fn playing(&self) -> bool {
-        self.state.playing.load(Ordering::Acquire)
+        self.state.playing()
     }
 
     pub fn set_project(&self, project: Project) {
@@ -73,16 +67,13 @@ impl Preview {
     }
 
     pub fn seek(&self, frame: i64) {
+        self.state.ask_seek(frame);
         self.send(Message::Seek(frame));
     }
 
     pub fn play(&self) {
-        // Set before asking, or it could cover up an answer that came back at once.
-        self.state.playing.store(true, Ordering::Relaxed);
-        if self.messages.send(Message::Play).is_err() {
-            // Without graphics there is no thread to listen, and nothing to play along with.
-            self.state.playing.store(false, Ordering::Relaxed);
-        }
+        self.state.ask_play();
+        self.send(Message::Play);
     }
 
     pub fn pause(&self) {
@@ -95,8 +86,10 @@ impl Preview {
     }
 
     fn send(&self, message: Message) {
-        // Without graphics there is no thread to listen, and nothing to show either.
-        let _ = self.messages.send(message);
+        if self.messages.send(message).is_err() {
+            // Without graphics there is no thread to listen, and nothing to show either.
+            self.state.give_up();
+        }
     }
 
     fn ask(&self, message: impl FnOnce(SyncSender<()>) -> Message) {
@@ -211,9 +204,13 @@ impl Engine {
             Message::Seek(frame) => {
                 self.stop();
                 self.go_to(frame);
+                self.state.done();
                 self.stale = true;
             }
-            Message::Play => self.play(),
+            Message::Play => {
+                self.play();
+                self.state.done();
+            }
             Message::Pause => self.stop(),
             Message::Rest(on, done) => {
                 self.resting = on;
@@ -237,27 +234,29 @@ impl Engine {
     }
 
     fn play(&mut self) {
-        let Some(project) = self.project.clone().filter(|_| !self.resting && self.speaker.is_none()) else {
-            self.state.playing.store(self.speaker.is_some(), Ordering::Relaxed);
-            return;
-        };
-        let score = || Arc::new(Score::new(&project));
-        let sounds = self.sounds.take().unwrap_or_else(|| Sounds::new(self.host.clone(), score()));
-        let from = project.rate().frame_to_sample(self.frame);
-        self.speaker = Some(Speaker::start(sounds, from, self.silent));
-        self.state.playing.store(true, Ordering::Relaxed);
+        if let Some(project) = self.project.clone().filter(|_| !self.resting && self.speaker.is_none()) {
+            let score = || Arc::new(Score::new(&project));
+            let sounds = self.sounds.take().unwrap_or_else(|| Sounds::new(self.host.clone(), score()));
+            let from = project.rate().frame_to_sample(self.frame);
+            self.speaker = Some(Speaker::start(sounds, from, self.silent));
+        }
+        self.state.set_playing(self.speaker.is_some());
     }
 
     fn stop(&mut self) {
+        self.close_speaker();
+        self.state.set_playing(false);
+    }
+
+    fn close_speaker(&mut self) {
         if let Some(speaker) = self.speaker.take() {
             self.sounds = speaker.stop();
         }
-        self.state.playing.store(false, Ordering::Release);
     }
 
     fn go_to(&mut self, frame: i64) {
         self.frame = frame;
-        self.state.frame.store(frame, Ordering::Relaxed);
+        self.state.go_to(frame);
     }
 
     fn follow_speaker(&mut self) {
@@ -266,7 +265,7 @@ impl Engine {
         let (lost, never_ran) = (speaker.lost(), speaker.never_ran());
         let end = project.duration_frames();
         if frame >= end {
-            // The place first: whoever sees that playing is over may rely on it.
+            // The place first, see `State::set_playing`.
             self.go_to(end);
             self.stop();
             self.stale = true;
@@ -278,7 +277,8 @@ impl Engine {
             log("the speaker is gone, opening another");
             // A headset that was pulled out has a successor; a device that never ran has none.
             self.silent |= never_ran;
-            self.stop();
+            // Opening takes a while, but for the screen playing goes on.
+            self.close_speaker();
             self.play();
         }
     }

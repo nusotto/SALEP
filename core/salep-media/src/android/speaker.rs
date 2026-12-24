@@ -13,7 +13,7 @@ use salep_core::time::SAMPLE_RATE;
 
 use super::sound::{Score, Sounds};
 use super::sys::log;
-use crate::clock::Clock;
+use crate::clock::{possible, samples, Clock};
 use crate::loss::Losses;
 use crate::ring::Ring;
 
@@ -42,9 +42,14 @@ pub struct Speaker {
     shared: Arc<Shared>,
     mixer: Option<JoinHandle<Sounds>>,
     clock: Clock,
+    /// When it was asked to start, so that it cannot have played for longer.
+    asked: Instant,
+    /// When it was open, which may have taken a while.
     since: Instant,
     /// Counts by the system clock, as there is no speaker that would.
     silent: bool,
+    /// It has reported something that cannot be.
+    doubted: bool,
 }
 
 impl Speaker {
@@ -66,6 +71,7 @@ impl Speaker {
             park_timeout(Duration::from_millis(20));
         }
         let number = LOSSES.join();
+        let asked = Instant::now();
         let stream = if silent { null_mut() } else { open(&shared, number) };
         Self {
             number,
@@ -74,21 +80,30 @@ impl Speaker {
             shared,
             mixer: Some(mixer),
             clock: Clock::new(from),
+            asked,
             since: Instant::now(),
+            doubted: false,
         }
     }
 
     /// The timeline sample that is being heard now. Never goes back.
     pub fn position(&mut self) -> i64 {
-        let elapsed = |since: i128| (since * SAMPLE_RATE as i128 / 1_000_000_000) as i64;
         if self.silent {
-            return self.clock.advance(Some(elapsed(self.since.elapsed().as_nanos() as i128)), 0);
+            let since = self.since.elapsed();
+            return self.clock.advance(Some(samples(since)), 0, since);
         }
         let (mut frame, mut at) = (0, 0);
         let clock = ndk::CLOCK_MONOTONIC as _;
         let known = unsafe { ndk::AAudioStream_getTimestamp(self.stream, clock, &mut frame, &mut at) };
-        let played = (known == ndk::AAUDIO_OK).then(|| frame + elapsed(i128::from(now_ns() - at)));
-        self.clock.advance(played, self.shared.gaps.load(Ordering::Relaxed))
+        let age = i128::from(now_ns()) - i128::from(at);
+        let played =
+            (known == ndk::AAUDIO_OK).then(|| frame + (age * i128::from(SAMPLE_RATE) / 1_000_000_000) as i64);
+        let since = self.asked.elapsed();
+        if !self.doubted && played.is_some_and(|n| !possible(n, since)) {
+            self.doubted = true;
+            log(&format!("the speaker says {frame} samples, {age} ns ago, but was asked only {since:?} ago"));
+        }
+        self.clock.advance(played, self.shared.gaps.load(Ordering::Relaxed), since)
     }
 
     /// Whether the clock has stopped although playing goes on.
