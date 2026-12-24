@@ -1,0 +1,127 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Sürüm, 0.2.0 gibi
+        required: true
+        type: string
+      prerelease:
+        description: Deneme sürümü olarak işaretle
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: release
+
+defaults:
+  run:
+    # Also stops when a command in the middle of a pipe fails.
+    shell: bash
+
+env:
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Look before the long build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+
+          [ "$GITHUB_REF" = refs/heads/main ] || fail "Sürüm yalnızca main dalından yayımlanır."
+
+          # Two digits each, because the version code that Android compares is made of them.
+          part='(0|[1-9][0-9]?)'
+          form="^$part\.$part\.$part\$"
+          [[ "$VERSION" =~ $form ]] || fail "Sürüm 0.2.0 gibi üç sayıdan oluşmalı, her biri en çok 99."
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --jq '.[].ref')
+          last=$(echo "${tags//refs\/tags\/v/}" | { grep -E "$form" || echo 0.0.0; } | sort -V | tail -n 1)
+          [ "$VERSION" != "$last" ] && [ "$(printf '%s\n' "$last" "$VERSION" | sort -V | tail -n 1)" = "$VERSION" ] ||
+            fail "Son sürüm v$last. Yenisinin numarası ondan büyük olmalı."
+
+          for secret in SIGNING_KEY SIGNING_PASSWORD; do
+            [ -n "${!secret}" ] || fail "Depoda $secret sırrı yok. README'deki \"Sürüm yayımlama\" bölümüne bak."
+          done
+          trap 'rm -f "$RUNNER_TEMP/key.p12"' EXIT
+          base64 --decode <<< "$SIGNING_KEY" > "$RUNNER_TEMP/key.p12" 2> /dev/null ||
+            fail "SIGNING_KEY bozuk. Anahtar dosyasının base64 hâlinin tamamı olmalı."
+          keytool -list -keystore "$RUNNER_TEMP/key.p12" -storepass:env SIGNING_PASSWORD > /dev/null ||
+            fail "SIGNING_PASSWORD, SIGNING_KEY içindeki anahtarı açmıyor."
+
+  # The key and the right to publish stay out of here, where code from elsewhere runs.
+  build:
+    name: Build
+    needs: check
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      version: ${{ inputs.version }}
+
+  publish:
+    name: Publish
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+      - name: Install the tool that signs
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0" > /dev/null < <(yes)
+      - name: Sign
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          trap 'rm -f "$RUNNER_TEMP/key.p12"' EXIT
+          base64 --decode <<< "$SIGNING_KEY" > "$RUNNER_TEMP/key.p12"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          apk="SALEP-$VERSION.apk"
+          "$tools/apksigner" sign --ks "$RUNNER_TEMP/key.p12" --ks-pass env:SIGNING_PASSWORD \
+            --v4-signing-enabled false --out "$apk" app-release-unsigned.apk
+          "$tools/apksigner" verify --print-certs "$apk"
+          "$tools/zipalign" -c -P 16 4 "$apk"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          apk="SALEP-$VERSION.apk"
+          cat > notes.md << END
+          ## Kurulum
+
+          1. \`$apk\` dosyasını telefonuna indir ve aç.
+          2. Android sorarsa, dosyayı açan uygulamaya bilinmeyen uygulamaları yükleme izni ver.
+
+          Android 11 ve üstünde çalışır. SHA-256: \`$(sha256sum "$apk" | cut -d ' ' -f 1)\`
+
+          END
+          options=()
+          if [ "$PRERELEASE" = true ]; then options+=(--prerelease); fi
+          gh release create "v$VERSION" "$apk" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "SALEP $VERSION" --notes-file notes.md --generate-notes "${options[@]}"

@@ -4,13 +4,19 @@ on:
   pull_request:
   push:
     branches: [main]
+  # The release workflow runs all of this, and takes the app from here to sign it.
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
 
 permissions:
   contents: read
 
-# A newer push makes the run before it pointless, except on main.
+# A newer push makes the run before it pointless, except on main. A release waits in a line of its own.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -64,6 +70,19 @@ jobs:
           key: robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
       - name: Test, lint and build
         run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Build the version to release
+        if: inputs.version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: ./gradlew :app:assembleRelease "-PsalepVersion=$VERSION"
+      - name: Hand it to the release workflow
+        if: inputs.version
+        uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
       - name: Keep the reports of a failed run
         if: failure()
         uses: actions/upload-artifact@v7

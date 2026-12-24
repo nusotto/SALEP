@@ -8,3 +8,7 @@
 .idea/
 *.iml
 .DS_Store
+# Keys that sign the app never go in here.
+*.p12
+*.jks
+*.keystore
