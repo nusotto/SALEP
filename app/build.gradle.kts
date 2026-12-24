@@ -19,8 +19,9 @@ android {
         applicationId = "app.salep.editor"
         minSdk = 30
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        // The release workflow says which version it is. Android only compares the code: 1.2.3 is 10203.
+        versionName = providers.gradleProperty("salepVersion").getOrElse("0.1.0")
+        versionCode = versionName!!.split('.').fold(0) { code, part -> code * 100 + part.toInt() }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += cargoTargets.keys }
     }

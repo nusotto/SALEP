@@ -26,7 +26,34 @@ rustup target add aarch64-linux-android x86_64-linux-android
 
 Rust çekirdeğini Gradle kendisi derler. APK `app/build/outputs/apk/debug` altına çıkar.
 
-Yayın sürümünü (`assembleRelease`) kendi anahtarınla imzalaman gerekir; depoda imza ayarı yok.
+Yayın sürümünü (`assembleRelease`) kendi anahtarınla imzalaman gerekir. Bunu GitHub'da yapan akış aşağıda.
+
+## Sürüm yayımlama
+
+`.github/workflows/release.yml` bütün denetimleri koşar, yayın sürümünü derler, senin anahtarınla imzalar ve APK'yı GitHub'da Release olarak yayımlar. Önce bir kez anahtar hazırlarsın:
+
+1. Anahtarı üret. Soracağı parolayı kendin seçersin.
+
+   ```bash
+   keytool -genkeypair -keystore salep.p12 -storetype PKCS12 -alias salep -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=SALEP"
+   ```
+
+2. Dosyayı metne çevir ve çıkan metnin tamamını kopyala.
+
+   ```bash
+   base64 < salep.p12
+   ```
+
+   Windows'ta PowerShell ile:
+
+   ```powershell
+   [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\salep.p12"))
+   ```
+
+3. Depoda **Settings → Secrets and variables → Actions** altına iki sır ekle: `SIGNING_KEY` bu metin, `SIGNING_PASSWORD` parola.
+4. `salep.p12` dosyasını ve parolayı güvenli bir yerde yedekle, depoya koyma. Kaybolursa yeni sürümler eskilerin üstüne kurulamaz.
+
+Sonra her sürümde **Actions → Release → Run workflow** ile numarayı yazman yeter. Numara `0.2.0` biçimindedir ve öncekinden büyük olmalıdır. Bir şey eksikse akış uzun derlemeden önce durur ve nedenini söyler.
 
 ## Testler
 
