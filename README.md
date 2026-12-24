@@ -12,7 +12,7 @@ Android 11 (API 30) ve üstünde çalışır, Android 16'yı (API 36) hedefler. 
 
 ## Derleme
 
-Gerekenler: JDK 17 veya üstü, Android SDK (platform 36, build-tools 36.0.0, NDK 28.2.13676358) ve Rust.
+Gerekenler: JDK 21, Android SDK (platform 36, build-tools 36.0.0, NDK 28.2.13676358) ve Rust.
 
 ```bash
 rustup target add aarch64-linux-android x86_64-linux-android
@@ -35,6 +35,8 @@ Yayın sürümünü (`assembleRelease`) kendi anahtarınla imzalaman gerekir; de
 | `./gradlew :app:connectedDebugAndroidTest` | Cihazın gerçek kod çözücü ve kodlayıcısıyla önizlemeyi, çıktıyı ve baştan sona kullanımı |
 
 Birleştirici testleri için Linux'ta `libegl1`, `libegl-mesa0` ve `libgles2` paketleri gerekir.
+
+İlk iki satır, clippy, Android lint ve APK derlemesi her PR'da GitHub Actions'ta da koşar (`.github/workflows/ci.yml`). Cihaz testleri orada yalnızca derlenir; onları bir telefon veya emülatörde kendin çalıştırman gerekir.
 
 ## Yapı
 
