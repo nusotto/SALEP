@@ -1,6 +1,7 @@
 package app.salep.editor.ui
 
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -14,6 +15,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
 import app.salep.editor.core.Asset
 import app.salep.editor.core.Command
 import app.salep.editor.core.EditorSession
@@ -192,6 +194,22 @@ class TransitionScreenTest {
         assertEquals(60L, played(clip)!!.len)
         compose.onNodeWithText("2,00 s").assertIsDisplayed()
         assertEquals(TransitionKind.Circle, played(clip)!!.kind)
+    }
+
+    @Test
+    fun `a finger pulls the length along`() {
+        val (_, clip) = row(2)
+        session.apply(Command.SetTransition(clip, Transition(TransitionKind.Circle, 15)))
+        show()
+        compose.runOnIdle { vm.editCut(clip) }
+        said("Geçiş süresi").performTouchInput {
+            down(Offset(width * 0.25f, centerY))
+            repeat(10) { moveBy(Offset(width * 0.05f, 0f)) }
+            up()
+        }
+        compose.waitForIdle()
+        assertTrue("${played(clip)}", played(clip)!!.len in 40L..50L)
+        assertEquals("shown once", 1, engine.played.size)
     }
 
     @Test
