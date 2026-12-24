@@ -141,25 +141,27 @@ class PreviewTest {
         assertEquals(AudioManager.AUDIOFOCUS_REQUEST_GRANTED, manager.requestAudioFocus(music))
         try {
             val p = project(320, 180, FrameRate(30, 1))
-            p.apply(Command.InsertText(TextStyle("Salep"), null, 0))
+            val title = p.apply(Command.InsertText(TextStyle("Salep"), null, 0))!!
+            // Long enough to add sound while it plays.
+            p.apply(Command.TrimEnd(title, p.rate.frameToSample(1800)))
             show(p)
             main { engine.play() }
             waitFor("running") { main { engine.frame } > 5 }
             Thread.sleep(500)
             assertFalse("the music goes on", lost.get())
-            // Adding sound after pausing is no reason either, even while the engine is still stopping.
-            p.put("click.flac", 0)
-            main { engine.pause(); engine.setProject(p) }
-            Thread.sleep(500)
-            assertFalse("the music goes on after an edit", lost.get())
             // Sound that joins in while playing takes over after all.
-            p.undo()
-            main { engine.setProject(p); engine.seek(0); engine.play() }
-            waitFor("running again") { main { engine.frame } > 5 }
-            assertFalse("the music goes on once more", lost.get())
-            p.redo()
+            p.put("click.flac", 0)
             main { engine.setProject(p) }
             waitFor("the music stops") { lost.get() }
+            // An edit right after pausing leaves the music alone, even while the engine is still stopping.
+            main {
+                manager.requestAudioFocus(music)
+                lost.set(false)
+                engine.pause()
+                engine.setProject(p)
+            }
+            Thread.sleep(500)
+            assertFalse("the music goes on after an edit", lost.get())
         } finally {
             manager.abandonAudioFocusRequest(music)
         }
