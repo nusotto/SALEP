@@ -71,10 +71,15 @@ class AppModel(app: Application, private val saved: SavedStateHandle) : AndroidV
     }
 
     fun close() {
+        editor?.pauseAndSave()
         editor = null
         saved.remove<String>(OPEN)
-        open.clear()
         refresh()
+    }
+
+    /** Lets go of a closed project, once nothing on the screen uses it any more. */
+    fun release() {
+        if (editor == null) open.clear()
     }
 
     fun delete(project: ProjectSummary) {
@@ -89,6 +94,7 @@ class AppModel(app: Application, private val saved: SavedStateHandle) : AndroidV
                 EditorViewModel(session, NativeEngine(app), DeviceLibrary(app)) { text -> store.write(id, text) }
             }
         }
+        open.clear()
         saved[OPEN] = id
         editor = ViewModelProvider.create(open, factory)[EditorViewModel::class]
     }

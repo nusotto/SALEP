@@ -60,7 +60,7 @@ impl Preview {
     }
 
     pub fn playing(&self) -> bool {
-        self.state.playing.load(Ordering::Relaxed)
+        self.state.playing.load(Ordering::Acquire)
     }
 
     pub fn set_project(&self, project: Project) {
@@ -248,7 +248,7 @@ impl Engine {
         if let Some(speaker) = self.speaker.take() {
             self.sounds = speaker.stop();
         }
-        self.state.playing.store(false, Ordering::Relaxed);
+        self.state.playing.store(false, Ordering::Release);
     }
 
     fn go_to(&mut self, frame: i64) {
@@ -262,8 +262,9 @@ impl Engine {
         let (lost, never_ran) = (speaker.lost(), speaker.never_ran());
         let end = project.duration_frames();
         if frame >= end {
-            self.stop();
+            // The place first: whoever sees that playing is over may rely on it.
             self.go_to(end);
+            self.stop();
             self.stale = true;
         } else if frame > self.frame {
             self.go_to(frame);

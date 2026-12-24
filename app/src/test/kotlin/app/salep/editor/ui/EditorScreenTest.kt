@@ -48,7 +48,7 @@ import org.robolectric.annotation.Config
 class EditorScreenTest {
     @get:Rule val compose = createComposeRule()
 
-    private class StillEngine : PreviewEngine {
+    private open class StillEngine : PreviewEngine {
         override var frame = 0L
         override var playing = false
         override fun setProject(session: EditorSession) = Unit
@@ -67,7 +67,7 @@ class EditorScreenTest {
     }
 
     private val rate = FrameRate(30, 1)
-    private val engine = StillEngine()
+    private var engine: PreviewEngine = StillEngine()
     private val session = EditorSession.create("Deneme", 1920, 1080, rate)
     private lateinit var vm: EditorViewModel
     private var saved: String? = null
@@ -108,6 +108,48 @@ class EditorScreenTest {
     private fun assertOnFrame(clip: ClipView) {
         assertEquals(0, clip.startSample % 1600)
         assertEquals(0, clip.endSample % 1600)
+    }
+
+    @Test
+    fun `pausing leaves picture and playhead on the same frame`() {
+        // The real engine runs on its own thread, and one more frame may pass before it hears of it.
+        engine = object : StillEngine() {
+            private var late = false
+            override var frame = 0L
+                get() = field.also { if (late) field++; late = false }
+            override fun pause() {
+                playing = false
+                late = true
+            }
+            override fun seek(frame: Long) {
+                late = false
+                this.frame = frame
+            }
+        }
+        insert(media(Kind.Video))
+        show()
+        vm.togglePlay()
+        vm.togglePlay()
+        assertEquals(vm.playhead, engine.frame)
+    }
+
+    @Test
+    fun `the playhead arrives at the end together with the engine`() {
+        // It may finish between two questions.
+        engine = object : StillEngine() {
+            override var playing = false
+                get() {
+                    if (field) frame = 60
+                    field = false
+                    return field
+                }
+        }
+        insert(media(Kind.Video))
+        show()
+        vm.togglePlay()
+        vm.follow()
+        assertEquals(false, vm.playing)
+        assertEquals(60L, vm.playhead)
     }
 
     @Test

@@ -40,7 +40,14 @@ object Exporter {
         cancelled = false
         job = Job(project, json)
         current.value = ExportState.Running(0, project.durationFrames)
-        context.startForegroundService(Intent(context, ExportService::class.java))
+        try {
+            context.startForegroundService(Intent(context, ExportService::class.java))
+        } catch (e: IllegalStateException) {
+            // Refused when the app left the screen at the last moment.
+            Log.w("Salep", "Export did not start", e)
+            job = null
+            current.value = ExportState.Failed(R.string.export_failed)
+        }
     }
 
     fun cancel() {

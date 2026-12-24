@@ -35,7 +35,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
 import app.salep.editor.R
 import app.salep.editor.core.Command
@@ -119,7 +122,10 @@ private fun Name(vm: EditorViewModel, track: TrackView, label: String, modifier:
                 onClick = { vm.setTrack(track.id, flag, !on) },
                 leadingIcon = { if (on) Icon(Icons.Check, null, Modifier.size(20.dp)) else Box(Modifier.size(20.dp)) },
                 enabled = enabled,
-                modifier = Modifier.toggleable(on, enabled, Role.Checkbox) { vm.setTrack(track.id, flag, it) },
+                modifier = Modifier.semantics {
+                    role = Role.Checkbox
+                    toggleableState = ToggleableState(on)
+                },
             )
             if (track.kind != Kind.Audio) option(R.string.menu_visible, TrackFlag.Visible, track.visible)
             if (track.kind == Kind.Audio || track.kind == Kind.Video) option(R.string.menu_muted, TrackFlag.Muted, track.muted)

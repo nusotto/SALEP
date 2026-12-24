@@ -20,6 +20,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
@@ -50,7 +51,10 @@ private fun App(model: AppModel) {
     val editor = model.editor
     val projects = model.projects
     when {
-        editor != null -> Editor(editor, model::close)
+        editor != null -> {
+            Editor(editor, model::close)
+            DisposableEffect(editor) { onDispose(model::release) }
+        }
         model.creating -> {
             BackHandler { model.creating = false }
             val number = projects.orEmpty().size + 1

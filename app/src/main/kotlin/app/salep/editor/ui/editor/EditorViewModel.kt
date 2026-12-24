@@ -83,9 +83,8 @@ class EditorViewModel(
 
     fun togglePlay() {
         if (playing) {
-            engine.pause()
-            follow()
-            playing = false
+            // Seeking to where it got to keeps picture and playhead on the same frame.
+            seek(engine.frame)
         } else if (view.durationFrames > 0) {
             if (playhead >= view.durationFrames) seek(0)
             engine.play()
@@ -95,8 +94,9 @@ class EditorViewModel(
 
     /** Catches up with the engine; called on every screen refresh while playing. */
     fun follow() {
-        moveTo(engine.frame)
+        // In this order, so that the last frame is not missed when the engine stops in between.
         playing = engine.playing
+        moveTo(engine.frame)
     }
 
     fun setSurface(surface: Surface?, width: Int, height: Int) = engine.setSurface(surface, width, height)
