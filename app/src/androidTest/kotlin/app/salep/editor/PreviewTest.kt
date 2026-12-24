@@ -1,0 +1,122 @@
+package app.salep.editor
+
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.media.ImageReader
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.SystemClock
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import app.salep.editor.core.Command
+import app.salep.editor.core.EditorSession
+import app.salep.editor.core.FrameRate
+import app.salep.editor.media.NativeEngine
+import java.util.concurrent.atomic.AtomicReference
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Watches the preview through a surface of its own. */
+@RunWith(AndroidJUnit4::class)
+class PreviewTest {
+    private val thread = HandlerThread("pictures").apply { start() }
+    private val picture = AtomicReference<Bitmap?>()
+    private val screen = ImageReader.newInstance(WIDTH, HEIGHT, PixelFormat.RGBA_8888, 3).apply {
+        setOnImageAvailableListener({ reader ->
+            reader.acquireLatestImage()?.use { image ->
+                val plane = image.planes[0]
+                val bitmap = Bitmap.createBitmap(plane.rowStride / 4, HEIGHT, Bitmap.Config.ARGB_8888)
+                bitmap.copyPixelsFromBuffer(plane.buffer)
+                picture.set(Bitmap.createBitmap(bitmap, 0, 0, WIDTH, HEIGHT))
+            }
+        }, Handler(thread.looper))
+    }
+    private lateinit var engine: NativeEngine
+
+    private fun <T> main(body: () -> T): T {
+        var result: Result<T>? = null
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { result = runCatching(body) }
+        return result!!.getOrThrow()
+    }
+
+    private fun show(session: EditorSession) = main {
+        engine = NativeEngine(context)
+        engine.setProject(session)
+        engine.setSurface(screen.surface, WIDTH, HEIGHT)
+    }
+
+    private fun waitFor(what: String, seconds: Int = 30, condition: () -> Boolean) {
+        val end = SystemClock.elapsedRealtime() + seconds * 1000
+        while (!condition()) {
+            assertTrue("$what; last number ${picture.get()?.number()}", SystemClock.elapsedRealtime() < end)
+            Thread.sleep(20)
+        }
+    }
+
+    @After
+    fun release() {
+        main { engine.release() }
+        screen.close()
+        thread.quit()
+    }
+
+    @Test
+    fun seekingShowsTheExactFrame() {
+        val p = project(320, 180, FrameRate(30, 1))
+        p.put("counter.mp4", 0)
+        show(p)
+        for (frame in listOf(40L, 41, 42, 12, 89, 0)) {
+            main { engine.seek(frame) }
+            waitFor("frame $frame shows picture ${frame * 25 / 30}") { picture.get()?.number() == (frame * 25 / 30).toInt() }
+        }
+        // Two seeks in a row: only the last one counts.
+        main { engine.seek(70); engine.seek(20) }
+        waitFor("the last seek wins") { picture.get()?.number() == 16 }
+        assertEquals(20L, main { engine.frame })
+    }
+
+    @Test
+    fun playingKeepsTimeAndStopsAtTheEnd() {
+        val p = project(320, 180, FrameRate(30, 1))
+        val clip = p.put("counter.mp4", 0)
+        p.apply(Command.Split(clip, p.rate.frameToSample(50)))
+        show(p)
+        main { engine.seek(30) }
+        waitFor("ready") { picture.get()?.number() == 25 }
+        main { engine.play() }
+        waitFor("running") { main { engine.frame } > 32 }
+        val (from, since) = main { engine.frame } to SystemClock.elapsedRealtime()
+        waitFor("past the cut") { main { engine.frame } >= 70 }
+        val (to, now) = main { engine.frame } to SystemClock.elapsedRealtime()
+        val seconds = (to - from) / 30.0
+        assertTrue("$seconds s of film took ${now - since} ms", (now - since) / 1000.0 in seconds - 0.25..seconds + 0.25)
+        waitFor("the end") { !main { engine.playing } }
+        assertEquals(90L, main { engine.frame })
+        waitFor("the last picture stays") { picture.get()?.number() == 74 }
+    }
+
+    @Test
+    fun pausingHoldsThePicture() {
+        val p = project(320, 180, FrameRate(30, 1))
+        p.put("counter.mp4", 0)
+        show(p)
+        main { engine.play() }
+        waitFor("running") { main { engine.frame } > 5 }
+        main { engine.pause() }
+        waitFor("stopped") { !main { engine.playing } }
+        val frame = main { engine.frame }
+        Thread.sleep(300)
+        assertEquals(frame, main { engine.frame })
+        assertFalse(main { engine.playing })
+        waitFor("the picture matches the playhead") { picture.get()?.number() == (frame * 25 / 30).toInt() }
+    }
+
+    private companion object {
+        const val WIDTH = 320
+        const val HEIGHT = 180
+    }
+}
