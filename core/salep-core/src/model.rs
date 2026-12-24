@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::composition::Composition;
+use crate::edit::MAX_SAMPLE;
 use crate::time::{FrameRate, SAMPLE_RATE};
 
 /// What a track holds and what a clip shows.
@@ -127,8 +128,8 @@ impl Asset {
     /// Length in the unit of the track that holds it; `None` when it can last forever.
     pub fn source_len(&self, rate: FrameRate) -> Option<i64> {
         match self.kind {
-            Kind::Video => Some(rate.us_to_frames(self.duration_us)),
-            Kind::Audio => Some((self.duration_us as i128 * SAMPLE_RATE as i128 / 1_000_000) as i64),
+            Kind::Video => Some(rate.us_to_frames(self.duration_us).max(1)),
+            Kind::Audio => Some(((self.duration_us as i128 * SAMPLE_RATE as i128 / 1_000_000) as i64).max(1)),
             Kind::Image | Kind::Text => None,
         }
     }
@@ -200,6 +201,43 @@ impl Project {
         } else {
             self.rate().frame_to_sample(at)
         }
+    }
+
+    /// Checks everything editing relies on; used before trusting a stored project.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let mut ids: Vec<u32> = self.tracks.iter().map(|t| t.id).collect();
+        ids.extend(self.assets.iter().map(|a| a.id));
+        ids.extend(self.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id)));
+        let count = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.len() != count || ids.last().is_some_and(|&id| id >= self.next_id) {
+            return Err("ids are not unique");
+        }
+        for track in &self.tracks {
+            let mut cursor = 0;
+            for clip in &track.clips {
+                let kind = self.clip_kind(clip).ok_or("clip without its media")?;
+                if !track.kind.accepts(kind) {
+                    return Err("clip on the wrong kind of track");
+                }
+                if clip.start < cursor {
+                    return Err("clips overlap");
+                }
+                if clip.len < 1 || clip.len > MAX_SAMPLE || clip.start > MAX_SAMPLE {
+                    return Err("clip length out of range");
+                }
+                let source = self.source_len(clip);
+                let inside = source.map_or(clip.source_in == 0, |n| {
+                    clip.source_in >= 0 && clip.source_in <= n && clip.len <= n - clip.source_in
+                });
+                if !inside {
+                    return Err("clip outside its source");
+                }
+                cursor = clip.end();
+            }
+        }
+        Ok(())
     }
 
     /// Frames needed to reach the end of the last clip.

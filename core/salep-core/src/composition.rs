@@ -50,7 +50,7 @@ impl TryFrom<RawComposition> for Composition {
 
 impl Composition {
     pub fn new(width: u32, height: u32, rate: FrameRate) -> Result<Self, InvalidSize> {
-        let ok = |edge: u32| edge % 2 == 0 && (MIN_EDGE..=MAX_EDGE).contains(&edge);
+        let ok = |edge: u32| edge.is_multiple_of(2) && (MIN_EDGE..=MAX_EDGE).contains(&edge);
         if ok(width) && ok(height) {
             Ok(Self { width, height, rate, background: BLACK })
         } else {

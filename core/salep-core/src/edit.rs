@@ -1,0 +1,914 @@
+//! Every change a project can go through. A command either applies fully or leaves it untouched.
+//!
+//! Positions arrive in samples, whatever the track. Lining them up with the frame grid happens
+//! here and nowhere else.
+
+use serde::{Deserialize, Serialize};
+
+use crate::composition::Composition;
+use crate::model::{Asset, Clip, Content, Kind, Placement, Project, TextStyle, Track};
+use crate::place::nearest_gap;
+use crate::time::{FrameRate, SAMPLE_RATE};
+
+/// Nothing on the timeline goes past 24 hours.
+pub const MAX_SAMPLE: i64 = 24 * 3600 * SAMPLE_RATE;
+/// Length of a new still or title.
+const STILL_SAMPLES: i64 = 3 * SAMPLE_RATE;
+/// A nudge on a sample-accurate track moves one millisecond.
+const NUDGE_SAMPLES: i64 = SAMPLE_RATE / 1000;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Command {
+    UpdateComposition { composition: Composition },
+    SetQuantize { on: bool },
+    AddTrack { kind: Kind },
+    RemoveTrack { track: u32 },
+    MoveTrack { track: u32, to: usize },
+    SetTrack { track: u32, flag: TrackFlag, on: bool },
+    AddAsset { asset: Asset },
+    InsertMedia { asset: u32, track: Option<u32>, at: i64 },
+    InsertText { style: TextStyle, track: Option<u32>, at: i64 },
+    MoveClip { clip: u32, track: u32, at: i64 },
+    TrimStart { clip: u32, at: i64 },
+    TrimEnd { clip: u32, at: i64 },
+    Split { clip: u32, at: i64 },
+    Nudge { clip: u32, by: i64 },
+    DeleteClip { clip: u32 },
+    SetText { clip: u32, style: TextStyle },
+    SetPlacement { clip: u32, placement: Placement },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TrackFlag {
+    Visible,
+    Locked,
+    Muted,
+    Subframe,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    Start,
+    End,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditError {
+    Locked,
+    Incompatible,
+    NotFound,
+    OutsideClip,
+    Invalid,
+}
+
+impl EditError {
+    pub fn code(self) -> &'static str {
+        match self {
+            EditError::Locked => "locked",
+            EditError::Incompatible => "incompatible",
+            EditError::NotFound => "notFound",
+            EditError::OutsideClip => "outsideClip",
+            EditError::Invalid => "invalid",
+        }
+    }
+}
+
+type Result<T> = std::result::Result<T, EditError>;
+
+/// Applies `command`; the result is the id of the track, asset or clip it made or changed.
+pub fn apply(p: &mut Project, command: Command) -> Result<Option<u32>> {
+    use Command::*;
+    match command {
+        UpdateComposition { composition } => {
+            update_composition(p, composition);
+            Ok(None)
+        }
+        SetQuantize { on } => {
+            p.quantize = on;
+            Ok(None)
+        }
+        AddTrack { kind } => Ok(Some(add_track(p, kind))),
+        RemoveTrack { track } => {
+            let t = open_track(p, track)?;
+            p.tracks.remove(t);
+            Ok(None)
+        }
+        MoveTrack { track, to } => {
+            let from = track_index(p, track)?;
+            let moved = p.tracks.remove(from);
+            let to = to.min(p.tracks.len());
+            p.tracks.insert(to, moved);
+            Ok(Some(track))
+        }
+        SetTrack { track, flag, on } => {
+            let t = track_index(p, track)?;
+            let track = &mut p.tracks[t];
+            match flag {
+                TrackFlag::Visible => track.visible = on,
+                TrackFlag::Locked => track.locked = on,
+                TrackFlag::Muted => track.muted = on,
+                TrackFlag::Subframe if track.kind == Kind::Audio => track.subframe = on,
+                TrackFlag::Subframe => return Err(EditError::Incompatible),
+            }
+            Ok(Some(track.id))
+        }
+        AddAsset { asset } => {
+            if asset.kind == Kind::Text || (asset.kind != Kind::Image && asset.duration_us <= 0) {
+                return Err(EditError::Invalid);
+            }
+            let id = new_id(p);
+            p.assets.push(Asset { id, ..asset });
+            Ok(Some(id))
+        }
+        InsertMedia { asset, track, at } => {
+            let kind = p.asset(asset).ok_or(EditError::NotFound)?.kind;
+            insert(p, kind, Content::Media { asset }, track, at)
+        }
+        InsertText { style, track, at } => {
+            insert(p, Kind::Text, Content::Text { style: checked(style)? }, track, at)
+        }
+        MoveClip { clip, track, at } => {
+            let (t, landing) = land_move(p, clip, track, at)?;
+            relocate(p, clip, t, landing);
+            Ok(Some(clip))
+        }
+        Nudge { clip, by } => {
+            let (t, c) = open_clip(p, clip)?;
+            let track = &p.tracks[t];
+            let grid = Grid::of(p, track);
+            let start = p.to_sample(track, track.clips[c].start);
+            let step = if grid == Grid::Sample { NUDGE_SAMPLES } else { 1 };
+            let want = (grid.nearest(p.rate(), start) + by.clamp(-1_000_000, 1_000_000) * step).max(0);
+            let landing = land(p, track, Some(clip), want, &track.clips[c]);
+            relocate(p, clip, t, landing);
+            Ok(Some(clip))
+        }
+        TrimStart { clip, at } => {
+            let (t, c) = open_clip(p, clip)?;
+            let start = trimmed(p, t, c, Edge::Start, at);
+            let endless = p.source_len(&p.tracks[t].clips[c]).is_none();
+            let clip = &mut p.tracks[t].clips[c];
+            let cut = start - clip.start;
+            clip.start = start;
+            clip.len -= cut;
+            if !endless {
+                clip.source_in += cut;
+            }
+            Ok(Some(clip.id))
+        }
+        TrimEnd { clip, at } => {
+            let (t, c) = open_clip(p, clip)?;
+            let end = trimmed(p, t, c, Edge::End, at);
+            let clip = &mut p.tracks[t].clips[c];
+            clip.len = end - clip.start;
+            Ok(Some(clip.id))
+        }
+        Split { clip, at } => split(p, clip, at),
+        DeleteClip { clip } => {
+            let (t, c) = open_clip(p, clip)?;
+            p.tracks[t].clips.remove(c);
+            Ok(None)
+        }
+        SetText { clip, style } => {
+            let style = checked(style)?;
+            let (t, c) = open_clip(p, clip)?;
+            match &mut p.tracks[t].clips[c].content {
+                Content::Text { style: current } => *current = style,
+                Content::Media { .. } => return Err(EditError::Incompatible),
+            }
+            Ok(Some(clip))
+        }
+        SetPlacement { clip, placement } => {
+            let (t, c) = open_clip(p, clip)?;
+            if p.tracks[t].kind == Kind::Audio {
+                return Err(EditError::Incompatible);
+            }
+            p.tracks[t].clips[c].placement = Placement {
+                x: placement.x.clamp(-1000, 2000),
+                y: placement.y.clamp(-1000, 2000),
+                scale: placement.scale.clamp(50, 8000),
+            };
+            Ok(Some(clip))
+        }
+    }
+}
+
+/// Where `MoveClip` would put the clip, as a sample.
+pub fn resolve_move(p: &Project, clip: u32, track: u32, at: i64) -> Result<i64> {
+    let (t, (start, _)) = land_move(p, clip, track, at)?;
+    Ok(p.to_sample(&p.tracks[t], start))
+}
+
+/// Where trimming would put that edge of the clip, as a sample.
+pub fn resolve_trim(p: &Project, clip: u32, edge: Edge, at: i64) -> Result<i64> {
+    let (t, c) = open_clip(p, clip)?;
+    Ok(p.to_sample(&p.tracks[t], trimmed(p, t, c, edge, at)))
+}
+
+/// What positions on a track line up with.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Grid {
+    Frame,
+    Sample,
+}
+
+impl Grid {
+    fn of(p: &Project, track: &Track) -> Self {
+        if track.kind == Kind::Audio && (track.subframe || !p.quantize) {
+            Grid::Sample
+        } else {
+            Grid::Frame
+        }
+    }
+
+    /// The grid line nearest to a sample.
+    fn nearest(self, rate: FrameRate, at: i64) -> i64 {
+        let at = at.clamp(0, MAX_SAMPLE);
+        match self {
+            Grid::Frame => rate.sample_to_frame_round(at),
+            Grid::Sample => at,
+        }
+    }
+}
+
+fn new_id(p: &mut Project) -> u32 {
+    let id = p.next_id;
+    p.next_id += 1;
+    id
+}
+
+fn track_index(p: &Project, id: u32) -> Result<usize> {
+    p.tracks.iter().position(|t| t.id == id).ok_or(EditError::NotFound)
+}
+
+fn open_track(p: &Project, id: u32) -> Result<usize> {
+    let t = track_index(p, id)?;
+    if p.tracks[t].locked {
+        Err(EditError::Locked)
+    } else {
+        Ok(t)
+    }
+}
+
+fn open_clip(p: &Project, id: u32) -> Result<(usize, usize)> {
+    let (t, c) = p.find_clip(id).ok_or(EditError::NotFound)?;
+    if p.tracks[t].locked {
+        Err(EditError::Locked)
+    } else {
+        Ok((t, c))
+    }
+}
+
+fn checked(style: TextStyle) -> Result<TextStyle> {
+    if style.text.trim().is_empty() {
+        return Err(EditError::Invalid);
+    }
+    Ok(TextStyle { size: style.size.clamp(10, 500), ..style })
+}
+
+fn add_track(p: &mut Project, kind: Kind) -> u32 {
+    let id = new_id(p);
+    let taken = |n: u32| p.tracks.iter().any(|t| t.kind == kind && t.number == n);
+    let number = (1..).find(|&n| !taken(n)).unwrap_or(1);
+    let track = Track {
+        id,
+        kind,
+        number,
+        visible: true,
+        locked: false,
+        muted: false,
+        subframe: false,
+        clips: vec![],
+    };
+    if kind == Kind::Audio {
+        p.tracks.insert(0, track);
+    } else {
+        p.tracks.push(track);
+    }
+    id
+}
+
+fn insert(p: &mut Project, kind: Kind, content: Content, track: Option<u32>, at: i64) -> Result<Option<u32>> {
+    let rate = p.rate();
+    let probe = Clip { id: 0, start: 0, len: 1, source_in: 0, content, placement: Placement::default() };
+    let source = p.source_len(&probe);
+    let still = rate.sample_to_frame_round(STILL_SAMPLES);
+    let mut clip = Clip { len: source.unwrap_or(still), ..probe };
+
+    let t = match track {
+        Some(id) => {
+            let t = open_track(p, id)?;
+            if !p.tracks[t].kind.accepts(kind) {
+                return Err(EditError::Incompatible);
+            }
+            t
+        }
+        None => {
+            let free = p.tracks.iter().rposition(|track| {
+                let want = Grid::of(p, track).nearest(rate, at);
+                track.kind == kind
+                    && !track.locked
+                    && land(p, track, None, want, &clip).0 == from_grid(p, track, want)
+            });
+            match free {
+                Some(t) => t,
+                None => {
+                    let id = add_track(p, kind);
+                    track_index(p, id)?
+                }
+            }
+        }
+    };
+
+    let track = &p.tracks[t];
+    let grid = Grid::of(p, track);
+    if kind == Kind::Audio && grid == Grid::Frame {
+        // Sound that ends inside a frame gives up that last part to end on the grid.
+        let whole = rate.frame_to_sample(rate.sample_to_frame_floor(clip.len));
+        if whole > 0 {
+            clip.len = whole;
+        }
+    }
+    let (start, len) = land(p, track, None, grid.nearest(rate, at), &clip);
+    clip.start = start;
+    clip.len = len;
+    clip.id = new_id(p);
+    let id = clip.id;
+    put(&mut p.tracks[t], clip);
+    Ok(Some(id))
+}
+
+fn put(track: &mut Track, clip: Clip) {
+    let at = track.clips.partition_point(|c| c.start < clip.start);
+    track.clips.insert(at, clip);
+}
+
+fn relocate(p: &mut Project, id: u32, to: usize, (start, len): (i64, i64)) {
+    if let Some((t, c)) = p.find_clip(id) {
+        let clip = p.tracks[t].clips.remove(c);
+        put(&mut p.tracks[to], Clip { start, len, ..clip });
+    }
+}
+
+fn from_grid(p: &Project, track: &Track, at: i64) -> i64 {
+    match (track.kind, Grid::of(p, track)) {
+        (Kind::Audio, Grid::Frame) => p.rate().frame_to_sample(at),
+        _ => at,
+    }
+}
+
+fn land_move(p: &Project, clip: u32, track: u32, at: i64) -> Result<(usize, (i64, i64))> {
+    let (from, c) = open_clip(p, clip)?;
+    let to = open_track(p, track)?;
+    let moving = &p.tracks[from].clips[c];
+    let kind = p.clip_kind(moving).ok_or(EditError::NotFound)?;
+    let target = &p.tracks[to];
+    if !target.kind.accepts(kind) {
+        return Err(EditError::Incompatible);
+    }
+    let want = Grid::of(p, target).nearest(p.rate(), at);
+    Ok((to, land(p, target, Some(clip), want, moving)))
+}
+
+/// Start and length of `clip`, in the unit of `track`, when dropped at grid line `want`.
+fn land(p: &Project, track: &Track, skip: Option<u32>, want: i64, clip: &Clip) -> (i64, i64) {
+    let rate = p.rate();
+    let others = track.clips.iter().filter(|c| Some(c.id) != skip).map(|c| (c.start, c.end()));
+    if track.kind != Kind::Audio {
+        let max = rate.sample_to_frame_floor(MAX_SAMPLE);
+        return (nearest_gap(others, want, clip.len, max), clip.len);
+    }
+    if Grid::of(p, track) == Grid::Sample {
+        return (nearest_gap(others, want, clip.len, MAX_SAMPLE), clip.len);
+    }
+    // Sound on the frame grid. The same number of frames spans one sample more or less depending
+    // on where it starts (1601 or 1602 at 29.97), so place whole frames and derive the length.
+    let nearest = rate.sample_to_frame_round(clip.len);
+    let whole = nearest > 0 && (clip.len - rate.frame_to_sample(nearest)).abs() <= 1;
+    let frames = if whole { nearest } else { rate.sample_to_frame_ceil(clip.len) };
+    let others = others.map(|(s, e)| (rate.sample_to_frame_floor(s), rate.sample_to_frame_ceil(e)));
+    let first = nearest_gap(others, want, frames, rate.sample_to_frame_floor(MAX_SAMPLE));
+    let start = rate.frame_to_sample(first);
+    if !whole {
+        return (start, clip.len);
+    }
+    let left = p.source_len(clip).map_or(i64::MAX, |n| n - clip.source_in);
+    (start, (rate.frame_to_sample(first + frames) - start).min(left))
+}
+
+/// The new start or end of a clip, in the unit of its track, held back by the source, the
+/// neighbours and a minimum length of one unit.
+fn trimmed(p: &Project, t: usize, c: usize, edge: Edge, at: i64) -> i64 {
+    let rate = p.rate();
+    let track = &p.tracks[t];
+    let clip = &track.clips[c];
+    let source = p.source_len(clip);
+    let grid = Grid::of(p, track);
+    let want = grid.nearest(rate, at);
+    let snap_audio = track.kind == Kind::Audio && grid == Grid::Frame;
+    match edge {
+        Edge::Start => {
+            let previous = c.checked_sub(1).map_or(0, |i| track.clips[i].end());
+            let low = source.map_or(0, |_| clip.start - clip.source_in).max(previous);
+            let high = clip.end() - 1;
+            if !snap_audio {
+                return want.clamp(low, high);
+            }
+            let (low, high) = (rate.sample_to_frame_ceil(low), rate.sample_to_frame_floor(high));
+            if low > high {
+                clip.start
+            } else {
+                rate.frame_to_sample(want.clamp(low, high))
+            }
+        }
+        Edge::End => {
+            let max =
+                if track.kind == Kind::Audio { MAX_SAMPLE } else { rate.sample_to_frame_floor(MAX_SAMPLE) };
+            let next = track.clips.get(c + 1).map_or(max, |n| n.start);
+            let high = source.map_or(next, |n| next.min(clip.start + n - clip.source_in)).max(clip.start + 1);
+            if !snap_audio {
+                return want.clamp(clip.start + 1, high);
+            }
+            // The source may fall one sample short of the grid line it was cut for.
+            let last = rate.sample_to_frame_floor(high + 1);
+            let first = rate.sample_to_frame_ceil(clip.start + 1);
+            if first > last {
+                clip.end()
+            } else {
+                rate.frame_to_sample(want.clamp(first, last)).min(high)
+            }
+        }
+    }
+}
+
+fn split(p: &mut Project, id: u32, at: i64) -> Result<Option<u32>> {
+    let (t, c) = open_clip(p, id)?;
+    let track = &p.tracks[t];
+    let at = from_grid(p, track, Grid::of(p, track).nearest(p.rate(), at));
+    let clip = &track.clips[c];
+    if at <= clip.start || at >= clip.end() {
+        return Err(EditError::OutsideClip);
+    }
+    let cut = at - clip.start;
+    let source_in = if p.source_len(clip).is_some() { clip.source_in + cut } else { 0 };
+    let mut right = Clip { start: at, len: clip.len - cut, source_in, ..clip.clone() };
+    right.id = new_id(p);
+    let id = right.id;
+    let clips = &mut p.tracks[t].clips;
+    clips[c].len = cut;
+    clips.insert(c + 1, right);
+    Ok(Some(id))
+}
+
+/// Swaps the canvas. When the rate changes, picture clips move to the new frame grid so that cuts
+/// that touched still touch; sound stays where it is.
+fn update_composition(p: &mut Project, composition: Composition) {
+    let (old, new) = (p.rate(), composition.rate());
+    p.composition = composition;
+    if old == new {
+        return;
+    }
+    for t in 0..p.tracks.len() {
+        if p.tracks[t].kind == Kind::Audio {
+            continue;
+        }
+        let (mut old_end, mut new_end) = (0, 0);
+        for c in 0..p.tracks[t].clips.len() {
+            let source = p.source_len(&p.tracks[t].clips[c]);
+            let clip = &mut p.tracks[t].clips[c];
+            let touching = c > 0 && clip.start == old_end;
+            old_end = clip.end();
+            let start = if touching { new_end } else { old.convert_frame(clip.start, new).max(new_end) };
+            let mut len = (old.convert_frame(old_end, new) - start).max(1);
+            let mut source_in = old.convert_frame(clip.source_in, new);
+            if let Some(n) = source {
+                len = len.min(n);
+                source_in = source_in.min(n - len);
+            }
+            (clip.start, clip.len, clip.source_in) = (start, len, source_in);
+            new_end = start + len;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testkit::*;
+    use Command::*;
+
+    const SEC: i64 = 1_000_000;
+
+    fn off(p: &mut Project) {
+        p.run(SetQuantize { on: false }).unwrap();
+    }
+
+    fn set(p: &mut Project, track: u32, flag: TrackFlag, on: bool) {
+        p.run(SetTrack { track, flag, on }).unwrap();
+    }
+
+    #[test]
+    fn visual_moves_land_on_frames_whatever_the_setting() {
+        for quantize in [true, false] {
+            let mut p = project(ntsc());
+            p.run(SetQuantize { on: quantize }).unwrap();
+            let t = p.add_track(Kind::Video);
+            let a = p.add_asset(Kind::Video, 2 * SEC);
+            let c = p.put(a, t, 0);
+            let near_10 = p.at(10) + 700;
+            p.run(MoveClip { clip: c, track: t, at: near_10 }).unwrap();
+            assert_eq!(p.clip(c).start, 10);
+            let near_11 = p.at(10) + 900;
+            p.run(MoveClip { clip: c, track: t, at: near_11 }).unwrap();
+            assert_eq!(p.clip(c).start, 11);
+        }
+    }
+
+    #[test]
+    fn audio_snaps_only_when_quantized() {
+        let mut p = project(ntsc());
+        let t = p.add_track(Kind::Audio);
+        let a = p.add_asset(Kind::Audio, 2 * SEC);
+        let c = p.put(a, t, 0);
+        let raw = p.at(10) + 123;
+
+        p.run(MoveClip { clip: c, track: t, at: raw }).unwrap();
+        assert_eq!(p.clip(c).start, p.at(10));
+
+        set(&mut p, t, TrackFlag::Subframe, true);
+        p.run(MoveClip { clip: c, track: t, at: raw }).unwrap();
+        assert_eq!(p.clip(c).start, raw);
+
+        set(&mut p, t, TrackFlag::Subframe, false);
+        off(&mut p);
+        p.run(MoveClip { clip: c, track: t, at: raw + 1 }).unwrap();
+        assert_eq!(p.clip(c).start, raw + 1);
+    }
+
+    #[test]
+    fn audio_trims_to_the_sample_when_free() {
+        let mut p = project(fps(30));
+        let t = p.add_track(Kind::Audio);
+        let a = p.add_asset(Kind::Audio, 2 * SEC);
+        let c = p.put(a, t, 0);
+        p.run(TrimStart { clip: c, at: 1000 }).unwrap();
+        assert_eq!(p.span(c), (1600, 96_000 - 1600, 1600));
+        off(&mut p);
+        p.run(TrimStart { clip: c, at: 1777 }).unwrap();
+        p.run(TrimEnd { clip: c, at: 50_001 }).unwrap();
+        assert_eq!(p.span(c), (1777, 50_001 - 1777, 1777));
+    }
+
+    #[test]
+    fn drop_on_occupied_goes_to_nearest_gap() {
+        let mut p = project(fps(30));
+        let t = p.add_track(Kind::Video);
+        let a = p.add_asset(Kind::Video, SEC); // 30 frames
+        let first = p.put(a, t, p.at(0));
+        let second = p.put(a, t, p.at(50));
+        let third = p.put(a, t, p.at(100));
+        assert_eq!((p.clip(first).start, p.clip(second).start), (0, 50));
+
+        // Over the first clip: the 20-frame hole is too small, 80..100 as well; 130 is the room.
+        p.run(MoveClip { clip: third, track: t, at: p.at(20) }).unwrap();
+        assert_eq!(p.clip(third).start, 80);
+        // Left and right gaps are equally near only in distance; the nearer one wins.
+        p.run(MoveClip { clip: first, track: t, at: p.at(62) }).unwrap();
+        assert_eq!(p.clip(first).start, 20);
+    }
+
+    #[test]
+    fn adjacent_audio_never_overlaps_at_2997() {
+        let mut p = project(ntsc());
+        let t = p.add_track(Kind::Audio);
+        let a = p.add_asset(Kind::Audio, 60 * SEC);
+        let first = p.put(a, t, 0);
+        p.run(TrimEnd { clip: first, at: p.at(10) }).unwrap();
+        let second = p.put(a, t, p.at(300));
+        p.run(TrimEnd { clip: second, at: p.at(317) }).unwrap();
+        for f in 0..200 {
+            p.run(MoveClip { clip: second, track: t, at: p.at(f + 10) }).unwrap();
+            assert_eq!(p.clip(second).start, p.at(f + 10));
+            assert_eq!(p.clip(second).end(), p.at(f + 27), "end left the grid at {f}");
+            p.run(MoveClip { clip: first, track: t, at: p.at(f) }).unwrap();
+            assert_eq!(p.clip(first).start, p.at(f), "neighbour pushed it away at {f}");
+            assert_eq!(p.clip(first).end(), p.clip(second).start);
+        }
+    }
+
+    #[test]
+    fn split_partitions_exactly() {
+        let mut p = project(ntsc());
+        let t = p.add_track(Kind::Video);
+        let a = p.add_asset(Kind::Video, 10 * SEC);
+        let left = p.put(a, t, p.at(7));
+        p.run(TrimStart { clip: left, at: p.at(12) }).unwrap();
+        let (start, len, source_in) = p.span(left);
+        let right = p.run(Split { clip: left, at: p.at(100) }).unwrap().unwrap();
+        assert_eq!(p.span(left), (start, 100 - start, source_in));
+        assert_eq!(p.span(right), (100, len - (100 - start), source_in + 100 - start));
+        assert_eq!(p.track_of(right), t);
+    }
+
+    #[test]
+    fn split_at_edges_or_outside_fails() {
+        let mut p = project(fps(30));
+        let t = p.add_track(Kind::Video);
+        let a = p.add_asset(Kind::Video, SEC);
+        let c = p.put(a, t, p.at(10));
+        let before = p.clone();
+        for f in [0, 9, 10, 40, 41] {
+            assert_eq!(p.run(Split { clip: c, at: p.at(f) }), Err(EditError::OutsideClip), "frame {f}");
+            assert_eq!(p, before);
+        }
+        assert!(p.run(Split { clip: c, at: p.at(39) }).is_ok());
+    }
+
+    #[test]
+    fn trim_stops_at_source_and_neighbour() {
+        let mut p = project(fps(30));
+        let t = p.add_track(Kind::Video);
+        let a = p.add_asset(Kind::Video, SEC);
+        let left = p.put(a, t, 0);
+        let right = p.put(a, t, p.at(40));
+        // Past the end of the source.
+        p.run(TrimEnd { clip: left, at: p.at(35) }).unwrap();
+        assert_eq!(p.span(left), (0, 30, 0));
+        // Before the first source frame.
+        p.run(TrimStart { clip: right, at: p.at(35) }).unwrap();
+        assert_eq!(p.span(right), (40, 30, 0));
+        // Into the neighbour: a picture has no source limit, so only the neighbour stops it.
+        let i = p.add_asset(Kind::Image, 0);
+        let pic = p.put(i, t, p.at(70));
+        p.run(TrimStart { clip: right, at: p.at(50) }).unwrap();
+        p.run(TrimStart { clip: pic, at: p.at(60) }).unwrap();
+        assert_eq!(p.clip(pic).start, 70);
+        p.run(TrimStart { clip: right, at: p.at(20) }).unwrap();
+        assert_eq!(p.span(right), (40, 30, 0));
+    }
+
+    #[test]
+    fn trim_keeps_one_unit() {
+        let mut p = project(fps(30));
+        let t = p.add_track(Kind::Video);
+        let a = p.add_asset(Kind::Video, SEC);
+        let c = p.put(a, t, 0);
+        p.run(TrimStart { clip: c, at: p.at(300) }).unwrap();
+        assert_eq!(p.span(c), (29, 1, 29));
+        p.run(TrimEnd { clip: c, at: 0 }).unwrap();
+        assert_eq!(p.span(c), (29, 1, 29));
+    }
+
+    #[test]
+    fn locked_track_rejects_every_clip_edit() {
+        let mut p = project(fps(30));
+        let t = p.add_track(Kind::Video);
+        let free = p.add_track(Kind::Video);
+        let words = p.add_track(Kind::Text);
+        let a = p.add_asset(Kind::Video, SEC);
+        let c = p.put(a, t, 0);
+        let other = p.put(a, free, 0);
+        let title = p.run(InsertText { style: style("hi"), track: Some(words), at: 0 }).unwrap().unwrap();
+        set(&mut p, t, TrackFlag::Locked, true);
+        set(&mut p, words, TrackFlag::Locked, true);
+        let before = p.clone();
+        let placement = Placement { x: 1, y: 2, scale: 300 };
+        for command in [
+            InsertMedia { asset: a, track: Some(t), at: p.at(60) },
+            InsertText { style: style("x"), track: Some(words), at: p.at(200) },
+            MoveClip { clip: c, track: t, at: p.at(5) },
+            MoveClip { clip: c, track: free, at: p.at(60) },
+            MoveClip { clip: other, track: t, at: p.at(60) },
+            TrimStart { clip: c, at: p.at(5) },
+            TrimEnd { clip: c, at: p.at(5) },
+            Split { clip: c, at: p.at(5) },
+            Nudge { clip: c, by: 1 },
+            DeleteClip { clip: c },
+            SetText { clip: title, style: style("no") },
+            SetPlacement { clip: c, placement },
+            RemoveTrack { track: t },
+        ] {
+            assert_eq!(p.run(command.clone()), Err(EditError::Locked), "{command:?}");
+            assert_eq!(p, before);
+        }
+        set(&mut p, t, TrackFlag::Visible, false);
+        set(&mut p, t, TrackFlag::Muted, true);
+        p.run(MoveTrack { track: t, to: 2 }).unwrap();
+        set(&mut p, t, TrackFlag::Locked, false);
+        p.run(DeleteClip { clip: c }).unwrap();
+    }
+
+    #[test]
+    fn vertical_move_checks_compatibility() {
+        let mut p = project(fps(30));
+        let video = p.add_track(Kind::Video);
+        let image = p.add_track(Kind::Image);
+        let text = p.add_track(Kind::Text);
+        let audio = p.add_track(Kind::Audio);
+        let a = p.add_asset(Kind::Video, SEC);
+        let c = p.put(a, video, 0);
+        for bad in [text, audio] {
+            assert_eq!(p.run(MoveClip { clip: c, track: bad, at: 0 }), Err(EditError::Incompatible));
+        }
+        p.run(MoveClip { clip: c, track: image, at: p.at(3) }).unwrap();
+        assert_eq!((p.track_of(c), p.clip(c).start), (image, 3));
+        assert!(p.track(video).unwrap().clips.is_empty());
+    }
+
+    #[test]
+    fn move_track_changes_z() {
+        let mut p = project(fps(30));
+        let (a, b, c) = (p.add_track(Kind::Video), p.add_track(Kind::Text), p.add_track(Kind::Image));
+        let order = |p: &Project| p.tracks.iter().map(|t| t.id).collect::<Vec<_>>();
+        assert_eq!(order(&p), [a, b, c]);
+        p.run(MoveTrack { track: a, to: 2 }).unwrap();
+        assert_eq!(order(&p), [b, c, a]);
+        p.run(MoveTrack { track: a, to: 99 }).unwrap();
+        assert_eq!(order(&p), [b, c, a]);
+        // Sound has no z-order, so a new audio track goes under the pictures.
+        let music = p.add_track(Kind::Audio);
+        assert_eq!(order(&p), [music, b, c, a]);
+    }
+
+    #[test]
+    fn tracks_are_numbered_per_kind() {
+        let mut p = project(fps(30));
+        let (a, b) = (p.add_track(Kind::Video), p.add_track(Kind::Video));
+        let t = p.add_track(Kind::Text);
+        let n = |p: &Project, id| p.track(id).unwrap().number;
+        assert_eq!((n(&p, a), n(&p, b), n(&p, t)), (1, 2, 1));
+        p.run(RemoveTrack { track: a }).unwrap();
+        let c = p.add_track(Kind::Video);
+        assert_eq!(n(&p, c), 1);
+    }
+
+    #[test]
+    fn insert_without_a_track_uses_a_free_one_or_makes_one() {
+        let mut p = project(fps(30));
+        let a = p.add_asset(Kind::Video, SEC);
+        let first = p.run(InsertMedia { asset: a, track: None, at: 0 }).unwrap().unwrap();
+        let t = p.track_of(first);
+        let after = p.run(InsertMedia { asset: a, track: None, at: p.at(30) }).unwrap().unwrap();
+        assert_eq!(p.track_of(after), t);
+        // The spot is taken: a new layer on top instead of a shift in time.
+        let over = p.run(InsertMedia { asset: a, track: None, at: p.at(10) }).unwrap().unwrap();
+        assert_ne!(p.track_of(over), t);
+        assert_eq!(p.clip(over).start, 10);
+        assert_eq!(p.tracks.last().unwrap().id, p.track_of(over));
+    }
+
+    #[test]
+    fn stills_and_titles_start_with_three_seconds() {
+        let mut p = project(ntsc());
+        let i = p.add_asset(Kind::Image, 0);
+        let pic = p.run(InsertMedia { asset: i, track: None, at: 0 }).unwrap().unwrap();
+        let title = p.run(InsertText { style: style("a"), track: None, at: 0 }).unwrap().unwrap();
+        assert_eq!((p.clip(pic).len, p.clip(title).len), (90, 90));
+        p.run(TrimEnd { clip: title, at: p.at(400) }).unwrap();
+        assert_eq!(p.clip(title).len, 400);
+        p.run(TrimStart { clip: title, at: p.at(10) }).unwrap();
+        p.run(TrimStart { clip: title, at: p.at(2) }).unwrap();
+        assert_eq!(p.span(title), (2, 398, 0));
+    }
+
+    #[test]
+    fn foreign_fps_length_floors_to_project_frames() {
+        let mut p = project(ntsc());
+        let a = p.add_asset(Kind::Video, SEC); // 25 fps, one second
+        let c = p.run(InsertMedia { asset: a, track: None, at: 0 }).unwrap().unwrap();
+        assert_eq!(p.clip(c).len, 29);
+    }
+
+    #[test]
+    fn nudge_steps_one_unit() {
+        let mut p = project(fps(30));
+        let v = p.add_asset(Kind::Video, SEC);
+        let a = p.add_asset(Kind::Audio, SEC);
+        let clip = p.run(InsertMedia { asset: v, track: None, at: 0 }).unwrap().unwrap();
+        let sound = p.run(InsertMedia { asset: a, track: None, at: 0 }).unwrap().unwrap();
+        p.run(Nudge { clip, by: 2 }).unwrap();
+        p.run(Nudge { clip, by: -1 }).unwrap();
+        assert_eq!(p.clip(clip).start, 1);
+        p.run(Nudge { clip: sound, by: 1 }).unwrap();
+        assert_eq!(p.clip(sound).start, 1600);
+        off(&mut p);
+        p.run(Nudge { clip: sound, by: -1 }).unwrap();
+        assert_eq!(p.clip(sound).start, 1600 - 48);
+        p.run(Nudge { clip, by: -9 }).unwrap();
+        assert_eq!(p.clip(clip).start, 0);
+    }
+
+    #[test]
+    fn rate_change_keeps_adjacent_cuts_adjacent() {
+        let mut p = project(fps(60));
+        let t = p.add_track(Kind::Video);
+        let a = p.add_asset(Kind::Video, 10 * SEC);
+        let first = p.put(a, t, 0);
+        let mut last = first;
+        for f in [101, 203, 333, 334, 335, 477] {
+            last = p.run(Split { clip: last, at: p.at(f) }).unwrap().unwrap();
+        }
+        let composition = Composition::new(1280, 720, FrameRate::new(24_000, 1001).unwrap()).unwrap();
+        p.run(UpdateComposition { composition }).unwrap();
+        let clips = &p.tracks[0].clips;
+        assert_eq!(clips.len(), 7);
+        for pair in clips.windows(2) {
+            assert_eq!(pair[0].end(), pair[1].start);
+        }
+        assert_eq!(p.composition.width(), 1280);
+        check(&p);
+    }
+
+    #[test]
+    fn rate_change_leaves_no_hole_when_a_source_runs_short() {
+        let mut p = project(fps(25));
+        let t = p.add_track(Kind::Video);
+        let a = p.add_asset(Kind::Video, SEC);
+        let first = p.put(a, t, 0);
+        let second = p.put(a, t, p.at(25));
+        let composition = Composition::new(1920, 1080, ntsc()).unwrap();
+        p.run(UpdateComposition { composition }).unwrap();
+        // One second is 29.97 frames: the source has 29 whole ones although the cut was at 30.
+        assert_eq!(p.span(first), (0, 29, 0));
+        assert_eq!(p.clip(second).start, 29);
+        check(&p);
+    }
+
+    #[test]
+    fn times_beyond_a_day_are_refused_instead_of_overflowing() {
+        let mut p = project(fps(30));
+        let a = p.add_asset(Kind::Image, 0);
+        let c = p.run(InsertMedia { asset: a, track: None, at: i64::MAX }).unwrap().unwrap();
+        assert!(p.clip(c).end() < i64::MAX / 1_000_000);
+        p.run(TrimEnd { clip: c, at: i64::MAX }).unwrap();
+        p.run(Nudge { clip: c, by: i64::MIN }).unwrap();
+        check(&p);
+    }
+
+    fn check(p: &Project) {
+        assert_eq!(p.validate(), Ok(()), "{p:#?}");
+    }
+
+    /// Any sequence of commands leaves tracks sorted, free of overlap and inside their source.
+    #[test]
+    fn invariants_hold() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut roll = move |n: i64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as i64
+        };
+        for round in 0..20 {
+            let mut p = project(FrameRate::PRESETS[round % 8]);
+            let media: Vec<u32> = [
+                (Kind::Video, 2_345_678),
+                (Kind::Video, 40_000),
+                (Kind::Image, 0),
+                (Kind::Audio, 1_234_567),
+                (Kind::Audio, 9_000),
+            ]
+            .map(|(k, d)| p.add_asset(k, d))
+            .to_vec();
+            let mut applied = 0;
+            for _ in 0..1000 {
+                let clips: Vec<u32> = p.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id)).collect();
+                let tracks: Vec<u32> = p.tracks.iter().map(|t| t.id).collect();
+                let clip = *clips.get(roll(clips.len().max(1) as i64) as usize).unwrap_or(&0);
+                let track = *tracks.get(roll(tracks.len().max(1) as i64) as usize).unwrap_or(&0);
+                let at = roll(500_000) - 20_000;
+                let asset = media[roll(media.len() as i64) as usize];
+                let command = match roll(16) {
+                    0 | 1 => InsertMedia { asset, track: None, at },
+                    2 => InsertMedia { asset, track: Some(track), at },
+                    3 => InsertText { style: style("t"), track: None, at },
+                    4..=6 => MoveClip { clip, track, at },
+                    7 | 8 => TrimStart { clip, at },
+                    9 | 10 => TrimEnd { clip, at },
+                    11 => Split { clip, at },
+                    12 => Nudge { clip, by: roll(9) - 4 },
+                    13 => DeleteClip { clip },
+                    14 => SetQuantize { on: roll(2) == 0 },
+                    _ => MoveTrack { track, to: roll(5) as usize },
+                };
+                let before = p.clone();
+                match p.run(command.clone()) {
+                    Ok(_) => applied += 1,
+                    Err(_) => assert_eq!(p, before, "failed command changed the project"),
+                }
+                assert_eq!(p.validate(), Ok(()), "after {command:?}");
+                if let (MoveClip { clip, .. }, true) = (&command, p != before) {
+                    let (t, c) = p.find_clip(*clip).unwrap();
+                    let start = p.tracks[t].clips[c].start;
+                    if p.tracks[t].kind == Kind::Audio && p.quantize {
+                        let rate = p.rate();
+                        assert_eq!(rate.frame_to_sample(rate.sample_to_frame_floor(start)), start);
+                    }
+                }
+            }
+            assert!(applied > 300, "only {applied} commands applied");
+        }
+    }
+}
