@@ -30,6 +30,9 @@ interface MediaLibrary {
     /** Reads what [uri] holds and keeps access to it, or returns null when it cannot be used. */
     suspend fun open(uri: Uri): Asset?
 
+    /** Whether every file added from now on makes the system forget an older one. */
+    suspend fun isFull(): Boolean
+
     suspend fun isMissing(asset: Asset): Boolean
 
     /** What to call a file when talking about it. */

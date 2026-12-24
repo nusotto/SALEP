@@ -5,7 +5,9 @@ import app.salep.editor.core.EditorSession
 import app.salep.editor.core.FrameRate
 import app.salep.editor.core.TextStyle
 import java.io.File
+import java.io.IOException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -36,6 +38,17 @@ class ProjectStoreTest {
         assertEquals(project("Eski"), store.read("old"))
         store.delete("new")
         assertEquals(listOf("old"), store.list().map { it.id })
+    }
+
+    @Test
+    fun `reading them all never mistakes trouble for no projects`() {
+        val store = ProjectStore(File(folder.root, "projects"))
+        assertEquals(emptyList<String>(), store.readAll())
+        store.write("a", project("A"))
+        store.write("b", "{ from a newer version")
+        assertEquals(setOf(project("A"), "{ from a newer version"), store.readAll().toSet())
+        // A folder that cannot be listed, which a plain file stands in for.
+        assertThrows(IOException::class.java) { ProjectStore(folder.newFile()).readAll() }
     }
 
     @Test

@@ -8,6 +8,7 @@ use salep_core::model::TextStyle;
 pub mod clock;
 pub mod compositor;
 pub mod egl;
+pub mod loss;
 pub mod quality;
 pub mod ring;
 

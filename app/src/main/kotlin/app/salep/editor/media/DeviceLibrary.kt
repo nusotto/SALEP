@@ -1,7 +1,6 @@
 package app.salep.editor.media
 
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import app.salep.editor.core.Asset
@@ -13,11 +12,10 @@ import kotlinx.coroutines.withContext
 class DeviceLibrary(context: Context) : MediaLibrary {
     private val resolver = context.applicationContext.contentResolver
     private val host = EngineHost(context)
+    private val grants = FileGrants(resolver)
 
     override suspend fun open(uri: Uri): Asset? = withContext(Dispatchers.IO) {
-        // Without this the file is out of reach after a restart. Not every app that offers files
-        // allows it, and then it is still good for now.
-        runCatching { resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        grants.keep(uri)
         runCatching {
             val picture = resolver.getType(uri).orEmpty().startsWith("image/")
             fun look(picture: Boolean) = NativeMedia.probe(host.openFd(uri.toString()), picture)
@@ -26,6 +24,8 @@ class DeviceLibrary(context: Context) : MediaLibrary {
             CoreJson.decodeFromString<Asset>(found).copy(uri = uri.toString(), name = nameOf(uri))
         }.getOrNull()
     }
+
+    override suspend fun isFull() = withContext(Dispatchers.IO) { grants.full }
 
     override suspend fun isMissing(asset: Asset): Boolean = withContext(Dispatchers.IO) {
         runCatching { resolver.openFileDescriptor(Uri.parse(asset.uri), "r")!!.close() }.isFailure

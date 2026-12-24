@@ -2,9 +2,12 @@ package app.salep.editor
 
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -13,6 +16,7 @@ import app.salep.editor.core.EditorSession
 import app.salep.editor.core.FrameRate
 import app.salep.editor.core.TextStyle
 import app.salep.editor.media.NativeEngine
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -125,6 +129,42 @@ class PreviewTest {
         assertEquals(frame, main { engine.frame })
         assertFalse(main { engine.playing })
         waitFor("the picture matches the playhead") { picture.get()?.number() == (frame * 25 / 30).toInt() }
+    }
+
+    @Test
+    fun aSilentFilmLeavesOtherSoundAlone() {
+        val lost = AtomicBoolean()
+        val manager = context.getSystemService(AudioManager::class.java)
+        // Stands in for a music player.
+        val music = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setOnAudioFocusChangeListener({ if (it < 0) lost.set(true) }, Handler(Looper.getMainLooper())).build()
+        assertEquals(AudioManager.AUDIOFOCUS_REQUEST_GRANTED, manager.requestAudioFocus(music))
+        try {
+            val p = project(320, 180, FrameRate(30, 1))
+            val title = p.apply(Command.InsertText(TextStyle("Salep"), null, 0))!!
+            // Long enough to add sound while it plays.
+            p.apply(Command.TrimEnd(title, p.rate.frameToSample(1800)))
+            show(p)
+            main { engine.play() }
+            waitFor("running") { main { engine.frame } > 5 }
+            Thread.sleep(500)
+            assertFalse("the music goes on", lost.get())
+            // Sound that joins in while playing takes over after all.
+            p.put("click.flac", 0)
+            main { engine.setProject(p) }
+            waitFor("the music stops") { lost.get() }
+            // An edit right after pausing leaves the music alone, even while the engine is still stopping.
+            main {
+                manager.requestAudioFocus(music)
+                lost.set(false)
+                engine.pause()
+                engine.setProject(p)
+            }
+            Thread.sleep(500)
+            assertFalse("the music goes on after an edit", lost.get())
+        } finally {
+            manager.abandonAudioFocusRequest(music)
+        }
     }
 
     private companion object {

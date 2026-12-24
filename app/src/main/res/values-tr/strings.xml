@@ -42,6 +42,7 @@
     <string name="export_too_big">Bu cihaz bu boyutta video oluşturamıyor. Daha düşük çözünürlüklü bir projeyle dene.</string>
     <string name="export_missing">Bazı dosyalar bulunamıyor. Kliplerini sil ya da dosyaları yerine koy, sonra yeniden dışa aktar.</string>
     <string name="export_unreadable">Bir klibin dosyası okunamadı. Klibi silip ya da yeniden ekleyip tekrar dışa aktar.</string>
+    <string name="export_stopped">Android, çıktının arka planda sürmesine izin vermedi. SALEP açıkken yeniden dışa aktar.</string>
     <string name="export_channel">Video çıktısı</string>
     <string name="share">Paylaş</string>
     <string name="watch">İzle</string>
@@ -120,5 +121,6 @@
     <string name="error_incompatible">Bu klip o türde bir kanala konamaz.</string>
     <string name="error_outside_clip">Bölmek için oynatma çizgisini klibin içine getir.</string>
     <string name="error_other">Bu düzenleme burada yapılamıyor.</string>
+    <string name="files_full">Android, SALEP için en çok 512 dosya hatırlar. Her yeni dosya en eskisinin yerini alır ve onun klipleri bulunamaz. Gerek duymadığın projeleri sil.</string>
     <string name="error_unreadable">%1$s okunamadı. Dosya bozuk olabilir ya da bu cihaz biçimini desteklemiyor olabilir.</string>
 </resources>

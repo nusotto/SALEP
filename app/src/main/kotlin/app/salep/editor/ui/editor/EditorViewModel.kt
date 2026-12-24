@@ -207,6 +207,7 @@ class EditorViewModel(
                 val clip = run(Command.InsertMedia(id, null, at), merge = true) ?: continue
                 select(clip)
                 at = view.clip(clip)?.endSample ?: at
+                if (library.isFull()) notice = Notice(R.string.files_full)
             }
         }
     }

@@ -14,6 +14,7 @@ use salep_core::time::SAMPLE_RATE;
 use super::sound::{Score, Sounds};
 use super::sys::log;
 use crate::clock::Clock;
+use crate::loss::Losses;
 use crate::ring::Ring;
 
 /// Stereo samples mixed at a time.
@@ -23,11 +24,11 @@ const AHEAD: usize = 12 * BLOCK;
 /// Mixed before the speaker starts.
 const HEAD_START: usize = 4 * BLOCK;
 
+static LOSSES: Losses = Losses::new();
+
 struct Shared {
     ring: Ring,
     running: AtomicBool,
-    /// The device went away, such as a headset that was unplugged.
-    lost: AtomicBool,
     /// Samples of silence played because the mixer was late.
     gaps: AtomicI64,
     score: Mutex<Option<Arc<Score>>>,
@@ -35,6 +36,8 @@ struct Shared {
 
 /// One stretch of playing, from start to stop.
 pub struct Speaker {
+    /// Its number among [`LOSSES`].
+    number: usize,
     stream: *mut ndk::AAudioStream,
     shared: Arc<Shared>,
     mixer: Option<JoinHandle<Sounds>>,
@@ -50,7 +53,6 @@ impl Speaker {
         let shared = Arc::new(Shared {
             ring: Ring::new(AHEAD * 2),
             running: AtomicBool::new(true),
-            lost: AtomicBool::new(false),
             gaps: AtomicI64::new(0),
             score: Mutex::new(None),
         });
@@ -63,8 +65,10 @@ impl Speaker {
         while shared.ring.len() < HEAD_START * 2 && wait.elapsed() < Duration::from_secs(2) {
             park_timeout(Duration::from_millis(20));
         }
-        let stream = if silent { null_mut() } else { open(&shared) };
+        let number = LOSSES.join();
+        let stream = if silent { null_mut() } else { open(&shared, number) };
         Self {
+            number,
             silent: stream.is_null(),
             stream,
             shared,
@@ -89,7 +93,7 @@ impl Speaker {
 
     /// Whether the clock has stopped although playing goes on.
     pub fn lost(&self) -> bool {
-        self.shared.lost.load(Ordering::Relaxed) || self.never_ran()
+        LOSSES.lost(self.number) || self.never_ran()
     }
 
     pub fn never_ran(&self) -> bool {
@@ -114,7 +118,7 @@ impl Speaker {
         if !self.stream.is_null() {
             unsafe {
                 ndk::AAudioStream_requestStop(self.stream);
-                // No callback runs after this.
+                // No sound is asked for after this. A loss may still be reported.
                 ndk::AAudioStream_close(self.stream);
             }
             self.stream = null_mut();
@@ -149,7 +153,7 @@ fn mix(shared: &Shared, mut sounds: Sounds, from: i64, starter: &Thread) -> Soun
     sounds
 }
 
-fn open(shared: &Arc<Shared>) -> *mut ndk::AAudioStream {
+fn open(shared: &Arc<Shared>, number: usize) -> *mut ndk::AAudioStream {
     let (mut builder, mut stream) = (null_mut(), null_mut());
     unsafe {
         if ndk::AAudio_createStreamBuilder(&mut builder) != ndk::AAUDIO_OK {
@@ -162,7 +166,7 @@ fn open(shared: &Arc<Shared>) -> *mut ndk::AAudioStream {
         ndk::AAudioStreamBuilder_setSampleRate(builder, SAMPLE_RATE as i32);
         ndk::AAudioStreamBuilder_setUsage(builder, ndk::AAUDIO_USAGE_MEDIA as _);
         ndk::AAudioStreamBuilder_setDataCallback(builder, Some(fill), context);
-        ndk::AAudioStreamBuilder_setErrorCallback(builder, Some(failed), context);
+        ndk::AAudioStreamBuilder_setErrorCallback(builder, Some(failed), number as *mut c_void);
         let opened = ndk::AAudioStreamBuilder_openStream(builder, &mut stream);
         ndk::AAudioStreamBuilder_delete(builder);
         if opened != ndk::AAUDIO_OK {
@@ -193,8 +197,9 @@ unsafe extern "C" fn fill(
     ndk::AAUDIO_CALLBACK_RESULT_CONTINUE as _
 }
 
-unsafe extern "C" fn failed(_: *mut ndk::AAudioStream, context: *mut c_void, _: ndk::aaudio_result_t) {
-    (*(context as *const Shared)).lost.store(true, Ordering::Relaxed);
+/// `number` is no address, see [`Losses`].
+unsafe extern "C" fn failed(_: *mut ndk::AAudioStream, number: *mut c_void, _: ndk::aaudio_result_t) {
+    LOSSES.report(number as usize);
 }
 
 fn now_ns() -> i64 {
