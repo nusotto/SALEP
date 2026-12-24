@@ -140,4 +140,19 @@ class EditorSessionTest {
         assertEquals("01:00:00", ntsc.timecode(1800))
         assertEquals("1:00:00:05", FrameRate(25, 1).timecode(25 * 3600 + 5))
     }
+
+    @Test
+    fun `figures fill a timecode from the right`() {
+        val rate = FrameRate(30, 1)
+        assertEquals(0L, rate.frameAt(""))
+        assertEquals(7L, rate.frameAt("7"))
+        assertEquals(4L * 30 + 12, rate.frameAt("412"))
+        assertEquals(4L * 30 + 12, rate.frameAt("000412"))
+        // More than fits counts on: ninety seconds are a minute and a half.
+        assertEquals(90L * 30, rate.frameAt("9000"))
+        assertEquals(45L, rate.frameAt("45"))
+        for (r in FrameRate.Presets) for (frame in longArrayOf(0, 1, 59, 1800, 123_456, 7_000_001)) {
+            assertEquals(frame, r.frameAt(r.timecode(frame).replace(":", "")))
+        }
+    }
 }

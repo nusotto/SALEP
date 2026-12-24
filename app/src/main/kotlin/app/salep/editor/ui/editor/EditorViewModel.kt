@@ -47,6 +47,9 @@ class EditorViewModel(
         private set
     var playing by mutableStateOf(false)
         private set
+    /** Whether a time is being typed in place of the one the playhead is at. */
+    var typingTime by mutableStateOf(false)
+        private set
     var selected by mutableIntStateOf(NONE)
         private set
     var editingText by mutableStateOf(false)
@@ -77,6 +80,7 @@ class EditorViewModel(
             engine.pause()
             playing = false
         }
+        typingTime = false
         moveTo(frame)
         engine.seek(playhead)
     }
@@ -98,10 +102,24 @@ class EditorViewModel(
             seek(engine.frame)
         } else if (view.durationFrames > 0) {
             if (playhead >= view.durationFrames) seek(0)
+            typingTime = false
             engine.play()
             playing = true
         }
     }
+
+    fun typeTime() {
+        if (playing) togglePlay()
+        typingTime = true
+    }
+
+    /** Gives up what was typed. */
+    fun stopTypingTime() {
+        typingTime = false
+    }
+
+    /** Goes to the timecode that [figures] fill from the right, or stays if there are none. */
+    fun goToTime(figures: String) = if (figures.isEmpty()) stopTypingTime() else seek(view.rate.frameAt(figures))
 
     /** Catches up with the engine; called on every screen refresh while playing. */
     fun follow() {

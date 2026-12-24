@@ -3,6 +3,7 @@ package app.salep.editor.ui
 import android.net.Uri
 import android.os.Looper
 import android.view.Surface
+import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toAndroidRect
 import androidx.compose.ui.platform.ViewRootForTest
@@ -10,23 +11,30 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasStateDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pinch
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.unit.roundToIntRect
+import androidx.core.graphics.Insets
+import androidx.core.view.WindowInsetsCompat
 import app.salep.editor.core.Asset
 import app.salep.editor.core.ClipView
 import app.salep.editor.core.Command
@@ -541,6 +549,152 @@ class EditorScreenTest {
         compose.mainClock.autoAdvance = true
         forward.performClick()
         assertEquals(frame + 1, vm.playhead)
+    }
+
+    private val timeField get() = compose.onNodeWithTag("time field")
+
+    private fun typeTime(figures: String) {
+        compose.onNodeWithTag("timecode").performClick()
+        // One at a time, as from a keyboard.
+        for (figure in figures) timeField.performTextInput("$figure")
+    }
+
+    /** Lets the keyboard come up to [height] pixels, or go away at 0. */
+    private fun keyboard(height: Int) {
+        compose.runOnUiThread {
+            val insets = WindowInsetsCompat.Builder().setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, height))
+                .setVisible(WindowInsetsCompat.Type.ime(), height > 0).build()
+            activity.window.decorView.dispatchApplyWindowInsets(insets.toWindowInsets()!!)
+        }
+        compose.waitForIdle()
+    }
+
+    private val activity
+        get() = (compose.onNodeWithTag("timecode bar").fetchSemanticsNode().root as ViewRootForTest).view.context as ComponentActivity
+
+    @Test
+    fun `a typed time is where it goes`() {
+        longFilm()
+        show()
+        typeTime("15x03")
+        timeField.assert(hasText("00:15:03"))
+        assertEquals(0L, vm.playhead)
+        timeField.performImeAction()
+        assertEquals(15L * 30 + 3, vm.playhead)
+        assertEquals(15L * 30 + 3, engine.frame)
+        timeField.assertDoesNotExist()
+        compose.onNodeWithTag("timecode").assert(hasText("00:15:03"))
+        // With hours, and no more figures than a timecode has.
+        typeTime("101000999")
+        timeField.assert(hasText("10:10:00:99"))
+        timeField.performTextClearance()
+        timeField.performTextInput("1000002")
+        timeField.assert(hasText("1:00:00:02"))
+        timeField.performImeAction()
+        assertEquals(3600L * 30 + 2, vm.playhead)
+    }
+
+    @Test
+    fun `a typed time past the end goes to the end`() {
+        insert(media(Kind.Video))
+        show()
+        typeTime("9900")
+        timeField.performImeAction()
+        assertEquals(60L, vm.playhead)
+    }
+
+    @Test
+    fun `without figures the time stays`() {
+        insert(media(Kind.Video))
+        show()
+        compose.runOnIdle { vm.seek(42) }
+        typeTime("")
+        timeField.assert(hasText("00:01:12"))
+        timeField.performImeAction()
+        assertEquals(42L, vm.playhead)
+        timeField.assertDoesNotExist()
+    }
+
+    @Test
+    fun `typing a time pauses first`() {
+        insert(media(Kind.Video))
+        show()
+        // The screen never rests while it plays.
+        compose.mainClock.autoAdvance = false
+        vm.togglePlay()
+        engine.seek(17)
+        typeTime("")
+        compose.mainClock.autoAdvance = true
+        assertEquals(false, engine.playing)
+        assertEquals(false, vm.playing)
+        assertEquals(17L, vm.playhead)
+        timeField.assertIsFocused()
+    }
+
+    @Test
+    fun `going back or somewhere else gives up the typed time`() {
+        insert(media(Kind.Video))
+        show()
+        typeTime("15")
+        compose.runOnUiThread { activity.onBackPressedDispatcher.onBackPressed() }
+        timeField.assertDoesNotExist()
+        assertEquals(0L, vm.playhead)
+
+        typeTime("15")
+        compose.onNodeWithTag("ruler").tapFrame(20)
+        timeField.assertDoesNotExist()
+        assertEquals(20L, vm.playhead)
+
+        typeTime("15")
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithContentDescription("Oynat").performClick()
+        assertTrue(vm.playing)
+        compose.runOnIdle { vm.togglePlay() }
+        compose.mainClock.autoAdvance = true
+        timeField.assertDoesNotExist()
+    }
+
+    @Test
+    fun `another field gives up the typed time`() {
+        show()
+        compose.onNodeWithContentDescription("Metin ekle").performClick()
+        typeTime("15")
+        compose.onNodeWithTag("text field").performClick()
+        timeField.assertDoesNotExist()
+        compose.onNodeWithTag("text field").assertIsFocused()
+        assertEquals(0L, vm.playhead)
+    }
+
+    @Test
+    fun `putting the keyboard away gives up the typed time`() {
+        insert(media(Kind.Video))
+        show()
+        typeTime("15")
+        keyboard(600)
+        timeField.assert(hasText("00:00:15"))
+        keyboard(0)
+        timeField.assertDoesNotExist()
+        assertEquals(0L, vm.playhead)
+    }
+
+    @Test
+    @Config(qualifiers = "tr-w360dp-h640dp-xhdpi")
+    fun `the keyboard does not turn the screen of a small phone sideways`() {
+        insert(media(Kind.Video))
+        show()
+        typeTime("15")
+        keyboard(600)
+        val bar = compose.onNodeWithTag("timecode bar").fetchSemanticsNode().boundsInRoot
+        assertEquals(720f, bar.width)
+        // Everything that is needed to type stays above the keyboard.
+        assertTrue("$bar", bar.bottom <= 1280 - 600)
+        timeField.assertIsFocused()
+    }
+
+    @Test
+    fun `an empty project has no time to go to`() {
+        show()
+        compose.onNodeWithTag("timecode").assertIsNotEnabled()
     }
 
     @Test

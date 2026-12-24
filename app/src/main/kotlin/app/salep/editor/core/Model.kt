@@ -15,6 +15,9 @@ internal val CoreJson = Json {
 
 @Serializable
 data class FrameRate(val num: Int, val den: Int) {
+    /** What a timecode counts to before the next second. */
+    private val framesPerSecond get() = (num + den - 1) / den
+
     fun frameToSample(frame: Long): Long = NativeCore.frameToSample(num, den, frame)
 
     /** The frame that starts nearest to [sample]. */
@@ -25,12 +28,17 @@ data class FrameRate(val num: Int, val den: Int) {
 
     /** `MM:SS:FF`, with hours in front once there are any. Fractional rates count without drops. */
     fun timecode(frame: Long): String {
-        val perSecond = (num + den - 1) / den
-        val seconds = frame / perSecond
-        val rest = listOf(seconds / 60 % 60, seconds % 60, frame % perSecond)
+        val seconds = frame / framesPerSecond
+        val rest = listOf(seconds / 60 % 60, seconds % 60, frame % framesPerSecond)
             .joinToString(":") { it.toString().padStart(2, '0') }
         val hours = seconds / 3600
         return if (hours > 0) "$hours:$rest" else rest
+    }
+
+    /** The frame of a timecode typed as up to eight [figures]. They fill it from the right. */
+    fun frameAt(figures: String): Long {
+        val (frames, seconds, minutes, hours) = figures.padStart(8, '0').chunked(2).map(String::toLong).asReversed()
+        return ((hours * 60 + minutes) * 60 + seconds) * framesPerSecond + frames
     }
 
     companion object {

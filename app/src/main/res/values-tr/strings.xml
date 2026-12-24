@@ -26,6 +26,8 @@
     <string name="play">Oynat</string>
     <string name="pause">Duraklat</string>
     <string name="overview">Bütün video</string>
+    <string name="go_to_time">Zamanı yazarak git</string>
+    <string name="time_to_go_to">Gidilecek zaman</string>
     <string name="playhead_back">Oynatma çizgisini bir kare geri al</string>
     <string name="playhead_forward">Oynatma çizgisini bir kare ileri al</string>
     <string name="undo">Geri al</string>

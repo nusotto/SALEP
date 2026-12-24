@@ -17,13 +17,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -68,7 +70,6 @@ import app.salep.editor.core.ProjectView
 import app.salep.editor.ui.label
 import app.salep.editor.ui.theme.Icons
 import app.salep.editor.ui.theme.Palette
-import app.salep.editor.ui.theme.Timecode
 import kotlinx.coroutines.delay
 
 @Composable
@@ -79,11 +80,14 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit, onExport: (() -> Unit)
         while (vm.playing) withFrameNanos { vm.follow() }
     }
     BackHandler(enabled = vm.editingText, onBack = vm::closeText)
+    BackHandler(enabled = vm.typingTime, onBack = vm::stopTypingTime)
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(Palette.Ground).windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
+    val bars = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+    BoxWithConstraints(Modifier.fillMaxSize().background(Palette.Ground).windowInsetsPadding(bars)) {
         // A phone held sideways has no height to share, so the picture moves beside the timeline.
+        // The keyboard takes height too, but does not turn the phone.
         if (maxHeight < 480.dp && maxWidth > maxHeight) {
-            Row {
+            Row(Modifier.imePadding()) {
                 Column(Modifier.weight(0.8f)) {
                     TopBar(view.name, view.durationFrames > 0, onBack, onExport)
                     Preview(vm, view, Modifier.weight(1f))
@@ -92,7 +96,7 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit, onExport: (() -> Unit)
                 Workbench(vm, view, Modifier.weight(1.2f))
             }
         } else {
-            Column {
+            Column(Modifier.imePadding()) {
                 TopBar(view.name, view.durationFrames > 0, onBack, onExport)
                 Preview(vm, view, Modifier.weight(1f))
                 Transport(vm, view)
@@ -155,14 +159,8 @@ private fun Preview(vm: EditorViewModel, view: ProjectView, modifier: Modifier) 
 
 @Composable
 private fun Transport(vm: EditorViewModel, view: ProjectView) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f).padding(start = 12.dp)) {
-            Text(view.rate.timecode(vm.playhead), Modifier.testTag("timecode"), style = Timecode, softWrap = false)
-            Text(
-                view.rate.timecode(view.durationFrames),
-                color = Palette.Dim, style = MaterialTheme.typography.labelSmall, softWrap = false,
-            )
-        }
+    Row(Modifier.fillMaxWidth().testTag("timecode bar").padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) { PlayheadTime(vm, view, Modifier.padding(start = 2.dp)) }
         StepButton(Icons.StepBack, R.string.playhead_back, vm.playhead > 0) { vm.seek(vm.playhead - 1) }
         IconButton(vm::togglePlay, enabled = view.durationFrames > 0) {
             Icon(
