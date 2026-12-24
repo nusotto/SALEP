@@ -17,6 +17,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.salep.editor.media.ExportState
 import app.salep.editor.media.Exporter
 import java.util.UUID
+import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
@@ -26,7 +27,8 @@ import org.junit.runner.RunWith
 /** From an empty start to a film in the gallery, by hand. */
 @RunWith(AndroidJUnit4::class)
 class WholeWayTest {
-    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+    /** The default would redraw on whichever thread news comes from; the app itself never does. */
+    @get:Rule val compose = createAndroidComposeRule<MainActivity>(StandardTestDispatcher())
 
     private fun text(id: Int, vararg args: Any) = context.getString(id, *args)
 
