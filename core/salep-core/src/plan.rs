@@ -31,46 +31,37 @@ pub fn layers(p: &Project, frame: i64) -> Vec<Layer> {
         let Some(clip) = next.checked_sub(1).map(|i| &track.clips[i]).filter(|c| frame < c.end()) else {
             continue;
         };
-        let source = match &clip.content {
-            Content::Text { style } => LayerSource::Text(style.clone()),
-            Content::Media { asset } => match p.asset(*asset).map(|a| a.kind) {
-                Some(Kind::Video) => {
-                    LayerSource::Video { asset: *asset, target_us: source_time(p.rate(), clip, frame) }
-                }
-                Some(Kind::Image) => LayerSource::Image { asset: *asset },
-                _ => continue,
-            },
-        };
-        layers.push(Layer { clip: clip.id, source, placement: clip.placement });
+        layers.extend(layer(p, clip, frame));
     }
     layers
+}
+
+fn layer(p: &Project, clip: &Clip, frame: i64) -> Option<Layer> {
+    let source = match &clip.content {
+        Content::Text { style } => LayerSource::Text(style.clone()),
+        Content::Media { asset } => match p.asset(*asset)?.kind {
+            Kind::Video => LayerSource::Video { asset: *asset, target_us: source_time(p.rate(), clip, frame) },
+            Kind::Image => LayerSource::Image { asset: *asset },
+            _ => return None,
+        },
+    };
+    Some(Layer { clip: clip.id, source, placement: clip.placement })
 }
 
 fn source_time(rate: FrameRate, clip: &Clip, frame: i64) -> i64 {
     rate.frame_to_us(clip.source_in + frame - clip.start)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Upcoming {
-    pub clip: u32,
-    pub asset: u32,
-    pub target_us: i64,
-}
-
-/// Video clips that start within the next `within` frames, so their decoders can be warmed up.
-pub fn upcoming(p: &Project, frame: i64, within: i64) -> Vec<Upcoming> {
-    let soon = |c: &&Clip| c.start > frame && c.start <= frame + within;
-    p.tracks
-        .iter()
-        .filter(|t| t.visible)
-        .flat_map(|t| t.clips.iter().filter(soon))
-        .filter_map(|c| match c.content {
-            Content::Media { asset } if p.asset(asset)?.kind == Kind::Video => {
-                Some(Upcoming { clip: c.id, asset, target_us: source_time(p.rate(), c, c.start) })
-            }
-            _ => None,
-        })
-        .collect()
+/// The first frames of the clips that start within the next `within` frames, so that their
+/// pictures can be ready in time.
+pub fn upcoming(p: &Project, frame: i64, within: i64) -> Vec<Layer> {
+    let mut soon = Vec::new();
+    for track in p.tracks.iter().filter(|t| t.visible && t.kind != Kind::Audio) {
+        let next = track.clips.partition_point(|c| c.start <= frame);
+        let clips = track.clips[next..].iter().take_while(|c| c.start <= frame + within);
+        soon.extend(clips.filter_map(|c| layer(p, c, c.start)));
+    }
+    soon
 }
 
 /// A rectangle in canvas pixels.
@@ -203,9 +194,16 @@ mod tests {
         p.put(v, t, 0);
         let b = p.put(v, t, p.at(30));
         p.run(TrimStart { clip: b, at: p.at(36) }).unwrap();
-        assert_eq!(upcoming(&p, 10, 15), []);
-        assert_eq!(upcoming(&p, 21, 15), [Upcoming { clip: b, asset: v, target_us: 200_000 }]);
-        assert_eq!(upcoming(&p, 36, 15), []);
+        let i = p.add_asset(Kind::Image, 0);
+        let still = p.add_track(Kind::Image);
+        let c = p.put(i, still, p.at(34));
+        let clips = |frame, within| upcoming(&p, frame, within).iter().map(|l| l.clip).collect::<Vec<_>>();
+        assert!(clips(10, 15).is_empty());
+        assert_eq!(clips(21, 15), [b, c]);
+        assert_eq!(clips(34, 15), [b]);
+        assert!(clips(36, 15).is_empty());
+        // Ready for its first frame, which is not the first one of the file.
+        assert_eq!(upcoming(&p, 35, 1)[0].source, LayerSource::Video { asset: v, target_us: 200_000 });
     }
 
     #[test]

@@ -1,0 +1,18 @@
+[package]
+name = "salep-media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+glow = "0.18"
+khronos-egl = { version = "6", default-features = false, features = ["dynamic", "1_5"] }
+salep-core = { path = "../salep-core" }
+
+[target.'cfg(target_os = "android")'.dependencies]
+libc = "0.2"
+ndk-sys = { version = "0.6", features = ["audio", "bitmap", "media", "nativewindow", "sync"] }
+
+[lints]
+workspace = true

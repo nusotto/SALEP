@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["salep-core", "salep-jni"]
+members = ["salep-core", "salep-jni", "salep-media"]
 
 [workspace.package]
 version = "0.1.0"
