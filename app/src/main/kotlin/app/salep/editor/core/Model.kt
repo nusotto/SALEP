@@ -1,0 +1,206 @@
+package app.salep.editor.core
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/** Audio positions, and every position that crosses into the core, count samples at this rate. */
+const val SAMPLE_RATE = 48_000L
+
+internal val CoreJson = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+    classDiscriminator = "type"
+}
+
+@Serializable
+data class FrameRate(val num: Int, val den: Int) {
+    fun frameToSample(frame: Long): Long = NativeCore.frameToSample(num, den, frame)
+
+    /** The frame that starts nearest to [sample]. */
+    fun sampleToFrame(sample: Long): Long = NativeCore.sampleToFrame(num, den, sample)
+
+    /** `MM:SS:FF`, with hours in front once there are any. Fractional rates count without drops. */
+    fun timecode(frame: Long): String {
+        val perSecond = (num + den - 1) / den
+        val seconds = frame / perSecond
+        val rest = listOf(seconds / 60 % 60, seconds % 60, frame % perSecond)
+            .joinToString(":") { it.toString().padStart(2, '0') }
+        val hours = seconds / 3600
+        return if (hours > 0) "$hours:$rest" else rest
+    }
+
+    companion object {
+        val Presets = listOf(
+            FrameRate(24_000, 1001), FrameRate(24, 1), FrameRate(25, 1), FrameRate(30_000, 1001),
+            FrameRate(30, 1), FrameRate(50, 1), FrameRate(60_000, 1001), FrameRate(60, 1),
+        )
+    }
+}
+
+/** Canvas size for a resolution, given by its short edge, and an aspect ratio. */
+fun canvasSize(shortEdge: Int, aspectWidth: Int, aspectHeight: Int): Pair<Int, Int> {
+    val packed = NativeCore.dimensions(shortEdge, aspectWidth, aspectHeight)
+    return (packed shr 32).toInt() to packed.toInt()
+}
+
+@Serializable
+enum class Kind {
+    @SerialName("video") Video,
+    @SerialName("image") Image,
+    @SerialName("text") Text,
+    @SerialName("audio") Audio,
+    ;
+
+    val isPicture get() = this == Video || this == Image
+
+    /** Mirrors the core, to highlight drop targets; the core has the last word. */
+    fun accepts(clip: Kind) = this == clip || (isPicture && clip.isPicture)
+}
+
+@Serializable
+enum class Align {
+    @SerialName("start") Start,
+    @SerialName("center") Center,
+    @SerialName("end") End,
+}
+
+@Serializable
+enum class TrackFlag {
+    @SerialName("visible") Visible,
+    @SerialName("locked") Locked,
+    @SerialName("muted") Muted,
+    @SerialName("subframe") Subframe,
+}
+
+/** Colours are ARGB. [size] is in thousandths of the canvas height. */
+@Serializable
+data class TextStyle(
+    val text: String,
+    val size: Int = 80,
+    val color: Long = 0xFFFFFFFF,
+    val background: Long = 0,
+    val bold: Boolean = false,
+    val italic: Boolean = false,
+    val align: Align = Align.Center,
+)
+
+/** Centre and scale on the canvas, in thousandths. */
+@Serializable
+data class Placement(val x: Int = 500, val y: Int = 500, val scale: Int = 1000)
+
+@Serializable
+data class Asset(
+    val id: Int = 0,
+    val kind: Kind,
+    val uri: String,
+    val name: String,
+    val durationUs: Long = 0,
+    val width: Int = 0,
+    val height: Int = 0,
+    val rotation: Int = 0,
+    val hasAudio: Boolean = false,
+)
+
+@Serializable
+data class Composition(val width: Int, val height: Int, val rate: FrameRate)
+
+@Serializable
+sealed interface Command {
+    @Serializable @SerialName("updateComposition")
+    data class UpdateComposition(val composition: Composition) : Command
+
+    @Serializable @SerialName("setQuantize")
+    data class SetQuantize(val on: Boolean) : Command
+
+    @Serializable @SerialName("addTrack")
+    data class AddTrack(val kind: Kind) : Command
+
+    @Serializable @SerialName("removeTrack")
+    data class RemoveTrack(val track: Int) : Command
+
+    @Serializable @SerialName("moveTrack")
+    data class MoveTrack(val track: Int, val to: Int) : Command
+
+    @Serializable @SerialName("setTrack")
+    data class SetTrack(val track: Int, val flag: TrackFlag, val on: Boolean) : Command
+
+    @Serializable @SerialName("addAsset")
+    data class AddAsset(val asset: Asset) : Command
+
+    @Serializable @SerialName("insertMedia")
+    data class InsertMedia(val asset: Int, val track: Int?, val at: Long) : Command
+
+    @Serializable @SerialName("insertText")
+    data class InsertText(val style: TextStyle, val track: Int?, val at: Long) : Command
+
+    @Serializable @SerialName("moveClip")
+    data class MoveClip(val clip: Int, val track: Int, val at: Long) : Command
+
+    @Serializable @SerialName("trimStart")
+    data class TrimStart(val clip: Int, val at: Long) : Command
+
+    @Serializable @SerialName("trimEnd")
+    data class TrimEnd(val clip: Int, val at: Long) : Command
+
+    @Serializable @SerialName("split")
+    data class Split(val clip: Int, val at: Long) : Command
+
+    @Serializable @SerialName("nudge")
+    data class Nudge(val clip: Int, val by: Long) : Command
+
+    @Serializable @SerialName("deleteClip")
+    data class DeleteClip(val clip: Int) : Command
+
+    @Serializable @SerialName("setText")
+    data class SetText(val clip: Int, val style: TextStyle) : Command
+
+    @Serializable @SerialName("setPlacement")
+    data class SetPlacement(val clip: Int, val placement: Placement) : Command
+}
+
+@Serializable
+data class ProjectView(
+    val name: String,
+    val width: Int,
+    val height: Int,
+    val rate: FrameRate,
+    val quantize: Boolean,
+    val canUndo: Boolean,
+    val canRedo: Boolean,
+    val durationFrames: Long,
+    val assets: List<Asset>,
+    /** Bottom to top: the index is the z-order. */
+    val tracks: List<TrackView>,
+) {
+    fun clip(id: Int): ClipView? = tracks.firstNotNullOfOrNull { t -> t.clips.find { it.id == id } }
+
+    fun trackOf(clip: Int): TrackView? = tracks.find { t -> t.clips.any { it.id == clip } }
+
+    fun asset(id: Int?): Asset? = assets.find { it.id == id }
+
+    fun kindOf(clip: ClipView): Kind = asset(clip.asset)?.kind ?: Kind.Text
+}
+
+@Serializable
+data class TrackView(
+    val id: Int,
+    val kind: Kind,
+    val number: Int,
+    val visible: Boolean,
+    val locked: Boolean,
+    val muted: Boolean,
+    val subframe: Boolean,
+    val sampleAccurate: Boolean,
+    val clips: List<ClipView>,
+)
+
+@Serializable
+data class ClipView(
+    val id: Int,
+    val startSample: Long,
+    val endSample: Long,
+    val asset: Int? = null,
+    val style: TextStyle? = null,
+    val placement: Placement,
+)

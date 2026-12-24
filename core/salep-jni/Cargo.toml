@@ -1,0 +1,22 @@
+[package]
+name = "salep-jni"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "salep_jni"
+crate-type = ["cdylib"]
+
+[dependencies]
+jni = "0.21"
+salep-core = { path = "../salep-core" }
+serde_json = "1"
+
+[target.'cfg(target_os = "android")'.dependencies]
+ndk-sys = { version = "0.6", features = ["bitmap", "nativewindow"] }
+salep-media = { path = "../salep-media" }
+
+[lints]
+workspace = true

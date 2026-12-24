@@ -1,0 +1,136 @@
+package app.salep.editor.ui.home
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import app.salep.editor.R
+import app.salep.editor.data.ProjectSummary
+import app.salep.editor.ui.label
+import app.salep.editor.ui.theme.Icons
+import app.salep.editor.ui.theme.Palette
+
+@Composable
+fun HomeScreen(
+    projects: List<ProjectSummary>,
+    onNew: () -> Unit,
+    onOpen: (ProjectSummary) -> Unit,
+    onDelete: (ProjectSummary) -> Unit,
+) {
+    var deleting by remember { mutableStateOf<ProjectSummary?>(null) }
+    Column(
+        Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            stringResource(R.string.home_title),
+            Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 28.dp, bottom = 12.dp),
+            style = MaterialTheme.typography.headlineSmall,
+        )
+        if (projects.isEmpty()) {
+            Box(Modifier.weight(1f).widthIn(max = 640.dp).fillMaxWidth().padding(horizontal = 20.dp)) {
+                Text(stringResource(R.string.home_empty), color = Palette.Dim, style = MaterialTheme.typography.bodyLarge)
+            }
+        } else {
+            LazyColumn(Modifier.weight(1f).widthIn(max = 640.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
+                items(projects, key = { it.id }) { project ->
+                    ProjectRow(project, onOpen = { onOpen(project) }, onDelete = { deleting = project })
+                    HorizontalDivider(Modifier.padding(start = 92.dp), color = Palette.Line)
+                }
+            }
+        }
+        Button(
+            onNew,
+            Modifier.widthIn(max = 600.dp).fillMaxWidth().padding(20.dp).heightIn(min = 52.dp).testTag("new project"),
+            shape = MaterialTheme.shapes.medium,
+        ) { Text(stringResource(R.string.new_project)) }
+    }
+    deleting?.let { project ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text(stringResource(R.string.delete_project, project.name)) },
+            text = { Text(stringResource(R.string.delete_project_body)) },
+            confirmButton = {
+                TextButton({ onDelete(project); deleting = null }) {
+                    Text(stringResource(R.string.delete), color = Palette.Warning)
+                }
+            },
+            dismissButton = { TextButton({ deleting = null }) { Text(stringResource(R.string.cancel)) } },
+            containerColor = Palette.Raised,
+            shape = MaterialTheme.shapes.large,
+        )
+    }
+}
+
+@Composable
+private fun ProjectRow(project: ProjectSummary, onOpen: () -> Unit, onDelete: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CanvasShape(project.width, project.height, Modifier.size(56.dp, 44.dp))
+        Column(Modifier.weight(1f)) {
+            Text(project.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                stringResource(
+                    R.string.project_details,
+                    project.width, project.height, project.rate.label(), project.rate.timecode(project.durationFrames),
+                ),
+                color = Palette.Dim,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        IconButton(onDelete) {
+            Icon(Icons.Trash, stringResource(R.string.delete_project, project.name), tint = Palette.Dim)
+        }
+    }
+}
+
+/** The outline of a canvas in its true proportions. */
+@Composable
+fun CanvasShape(width: Int, height: Int, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val scale = minOf(size.width / width, size.height / height)
+        val shape = Size(width * scale, height * scale)
+        val corner = Offset((size.width - shape.width) / 2, (size.height - shape.height) / 2)
+        drawRect(Palette.Well, corner, shape)
+        drawRect(Palette.Dim, corner, shape, style = Stroke(1.5.dp.toPx()))
+    }
+}

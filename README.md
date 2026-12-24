@@ -1,1 +1,60 @@
 # SALEP
+
+Android için kare hassasiyetinde, çok kanallı bir video düzenleyici. Zaman çizelgesi, düzenleme kuralları, önizleme ve MP4 çıktısı Rust ile; arayüz Kotlin ve Jetpack Compose ile yazıldı.
+
+- Tuvalin boyutunu, en-boy oranını ve sabit kare hızını (23,976'dan 60'a) proje başında seçersin.
+- Video, görsel, metin ve ses için istediğin kadar kanal ekler, sürükleyerek sıralar, gizler, kilitler, sessize alırsın.
+- Klipleri kaydırır, uyumlu kanallar arasında taşır, böler, iki ucundan kırparsın.
+- "Hizala" açıkken her şey karelere oturur. Kapalıyken görüntü yine karelerde kalır, ses serbest kalır. Tek bir ses kanalını kare aralarına da açabilirsin.
+- Sonucu H.264 ve AAC içeren bir MP4 olarak Movies/SALEP klasörüne kaydeder.
+
+Android 11 (API 30) ve üstünde çalışır, Android 16'yı (API 36) hedefler. Arayüz Türkçe ve İngilizce.
+
+## Derleme
+
+Gerekenler: JDK 17 veya üstü, Android SDK (platform 36, build-tools 36.0.0, NDK 28.2.13676358) ve Rust.
+
+```bash
+rustup target add aarch64-linux-android x86_64-linux-android
+```
+
+```bash
+./gradlew :app:assembleDebug
+```
+
+Rust çekirdeğini Gradle kendisi derler. APK `app/build/outputs/apk/debug` altına çıkar.
+
+Yayın sürümünü (`assembleRelease`) kendi anahtarınla imzalaman gerekir; depoda imza ayarı yok.
+
+## Testler
+
+| Komut | Neyi sınar |
+| --- | --- |
+| `cd core && cargo test --workspace` | Zaman, düzenleme, geri alma, kayıt, ses karıştırma; birleştiriciyi Mesa'nın yazılımsal GPU'sunda |
+| `./gradlew :app:testDebugUnitTest` | Arayüzü bilgisayarda, gerçek Rust çekirdeğiyle. Ekran görüntüleri `app/build/screens` altına çıkar |
+| `./gradlew :app:connectedDebugAndroidTest` | Cihazın gerçek kod çözücü ve kodlayıcısıyla önizlemeyi, çıktıyı ve baştan sona kullanımı |
+
+Birleştirici testleri için Linux'ta `libegl1`, `libegl-mesa0` ve `libgles2` paketleri gerekir.
+
+## Yapı
+
+```
+core/salep-core    Zaman modeli, proje, düzenleme komutları, çizim ve ses planı. Android'i bilmez.
+core/salep-media   Kod çözme, GLES birleştirici, ses çıkışı, önizleme ve MP4.
+core/salep-jni     Kotlin ile sınır. Karar vermez, yalnızca çevirir.
+app                Arayüz, dosya seçme, kayıt, ön plan hizmeti.
+```
+
+**Zaman tam sayıdır.** Kare hızı 30000/1001 gibi bir kesirdir. Görüntü klipleri kare numarasıyla, ses klipleri 48 kHz örnek numarasıyla saklanır. Hiçbir yerde ondalıklı saniye yoktur, o yüzden uzun projelerde kayma birikmez. Hizalama yalnızca Rust tarafında yapılır.
+
+**Kaynağın kare hızı projeninkine uyarlanır.** Her proje karesinde, kaynakta o anda gösterilmesi gereken en yeni kare çizilir. Süre değişmez.
+
+**Önizleme ve çıktı aynı koddan geçer.** İkisi de aynı planı aynı birleştiriciyle çizer. Önizlemenin saati hoparlördür; görüntü geç kalırsa kare atlar. Çıktı hiçbir kareyi atlamaz.
+
+Ayrıntılar: [tasarım](docs/superpowers/specs/2026-12-24-salep-editor-design.md).
+
+## Bilinen sınırlar
+
+- Dosyalar projeye kopyalanmaz. Asıl dosya silinirse klip "Dosya bulunamadı" der ve çıktı başlamaz.
+- HDR videolar SDR'ye çevrilir. Çevirmeyi desteklemeyen cihazlarda renkler soluk görünebilir.
+- Aynı karede üst üste altıdan fazla video, telefonun kod çözücü sınırına takılabilir.

@@ -1,0 +1,142 @@
+package app.salep.editor.ui
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.net.Uri
+import android.view.Surface
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import app.salep.editor.core.Asset
+import app.salep.editor.core.Command
+import app.salep.editor.core.EditorSession
+import app.salep.editor.core.FrameRate
+import app.salep.editor.core.Kind
+import app.salep.editor.core.TextStyle
+import app.salep.editor.data.ProjectSummary
+import app.salep.editor.media.MediaLibrary
+import app.salep.editor.media.PreviewEngine
+import app.salep.editor.ui.editor.EditorScreen
+import app.salep.editor.ui.editor.EditorViewModel
+import app.salep.editor.ui.home.HomeScreen
+import app.salep.editor.ui.home.NewProjectScreen
+import app.salep.editor.ui.theme.SalepTheme
+import java.io.File
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/** Draws every screen into `app/build/screens`, in the sizes that lay out differently. */
+@RunWith(RobolectricTestRunner::class)
+@Config(qualifiers = "tr-w400dp-h860dp-xhdpi")
+class ScreenshotTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private object NoEngine : PreviewEngine {
+        override val frame = 0L
+        override val playing = false
+        override fun setProject(session: EditorSession) = Unit
+        override fun setSurface(surface: Surface?, width: Int, height: Int) = Unit
+        override fun seek(frame: Long) = Unit
+        override fun play() = Unit
+        override fun pause() = Unit
+        override fun rest(on: Boolean) = Unit
+        override fun release() = Unit
+    }
+
+    private object Shelf : MediaLibrary {
+        override suspend fun open(uri: Uri): Asset? = null
+        override suspend fun isMissing(asset: Asset) = asset.name.startsWith("eski")
+        override suspend fun nameOf(uri: Uri) = uri.toString()
+    }
+
+    private fun shoot(name: String, act: () -> Unit = {}, content: @Composable () -> Unit) {
+        compose.setContent { SalepTheme(content) }
+        compose.runOnIdle(act)
+        compose.waitForIdle()
+        val file = File("build/screens/$name.png").apply { parentFile!!.mkdirs() }
+        val image = compose.runOnIdle {
+            val window = compose.activity.window.decorView
+            Bitmap.createBitmap(window.width, window.height, Bitmap.Config.ARGB_8888).also { window.draw(Canvas(it)) }
+        }
+        file.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        assertTrue(file.length() > 5_000)
+    }
+
+    private fun editor(): EditorViewModel {
+        val rate = FrameRate(30_000, 1001)
+        val session = EditorSession.create("Boğaz turu", 1920, 1080, rate)
+        fun asset(kind: Kind, name: String, seconds: Int) = session.apply(
+            Command.AddAsset(Asset(kind = kind, uri = name, name = name, durationUs = seconds * 1_000_000L, width = 1920, height = 1080)),
+        )!!
+        fun put(asset: Int, second: Int) = session.apply(Command.InsertMedia(asset, null, rate.frameToSample(second * 30L)))!!
+        put(asset(Kind.Audio, "ezgi.m4a", 14), 0)
+        val clip = put(asset(Kind.Video, "vapur.mp4", 9), 0)
+        session.apply(Command.Split(clip, rate.frameToSample(100)))
+        put(asset(Kind.Video, "eski-iskele.mp4", 4), 9)
+        put(asset(Kind.Image, "martı.jpg", 0), 4)
+        session.apply(Command.InsertText(TextStyle("Boğaz'da bir gün"), null, rate.frameToSample(15)))
+        return EditorViewModel(session, NoEngine, Shelf) {}
+    }
+
+    @Test
+    fun home() = shoot("home") {
+        HomeScreen(
+            listOf(
+                ProjectSummary("a", "Boğaz turu", 1920, 1080, FrameRate(30_000, 1001), 1800),
+                ProjectSummary("b", "Tarif: salep", 1080, 1920, FrameRate(30, 1), 1342),
+                ProjectSummary("c", "Kare deneme", 1080, 1080, FrameRate(24_000, 1001), 0),
+            ),
+            {}, {}, {},
+        )
+    }
+
+    @Test
+    fun homeEmpty() = shoot("home-empty") { HomeScreen(emptyList(), {}, {}, {}) }
+
+    @Test
+    fun newProject() = shoot("new-project") { NewProjectScreen("Proje 4", {}, {}) }
+
+    @Test
+    fun editorIdle() {
+        val vm = editor()
+        shoot("editor", act = { vm.seek(120) }) { EditorScreen(vm, {}, {}) }
+    }
+
+    @Test
+    fun editorSelected() {
+        val vm = editor()
+        shoot("editor-selected", act = {
+            vm.seek(107)
+            repeat(6) { vm.timeline.zoom(1.7f) }
+            vm.select(vm.state.value.tracks[1].clips[1].id)
+        }) { EditorScreen(vm, {}, {}) }
+    }
+
+    @Test
+    fun editorText() {
+        val vm = editor()
+        shoot("editor-text", act = {
+            vm.seek(30)
+            vm.select(vm.state.value.tracks.last().clips[0].id)
+            vm.editText()
+        }) { EditorScreen(vm, {}, {}) }
+    }
+
+    @Test
+    @Config(qualifiers = "tr-w860dp-h400dp-land-xhdpi")
+    fun editorSideways() {
+        val vm = editor()
+        shoot("editor-sideways", act = { vm.seek(120) }) { EditorScreen(vm, {}, {}) }
+    }
+
+    @Test
+    @Config(qualifiers = "tr-w1280dp-h800dp-land-hdpi")
+    fun editorTablet() {
+        val vm = editor()
+        shoot("editor-tablet", act = { vm.seek(120) }) { EditorScreen(vm, {}, {}) }
+    }
+}

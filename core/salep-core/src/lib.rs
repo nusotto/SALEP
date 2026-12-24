@@ -1,0 +1,17 @@
+//! SALEP's editing core: every time and editing decision is made here, in integers.
+
+pub mod composition;
+pub mod edit;
+pub mod history;
+pub mod mix;
+pub mod model;
+pub mod pick;
+mod place;
+pub mod plan;
+pub mod resample;
+pub mod store;
+pub mod time;
+pub mod view;
+
+#[cfg(test)]
+mod testkit;

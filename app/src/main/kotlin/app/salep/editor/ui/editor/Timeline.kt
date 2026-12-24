@@ -1,0 +1,474 @@
+package app.salep.editor.ui.editor
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.ScrollableDefaults
+import androidx.compose.foundation.gestures.ScrollableState
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.scrollable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import app.salep.editor.R
+import app.salep.editor.core.ClipView
+import app.salep.editor.core.Kind
+import app.salep.editor.core.ProjectView
+import app.salep.editor.core.TrackView
+import app.salep.editor.ui.label
+import app.salep.editor.ui.theme.Icons
+import app.salep.editor.ui.theme.Palette
+import app.salep.editor.ui.theme.Timecode
+import kotlin.math.floor
+
+val TrackHeight = 56.dp
+val HeaderWidth = 104.dp
+private val RulerHeight = 34.dp
+private val HandleWidth = 26.dp
+
+/** How far clips reach past the sides of the screen, whatever their real length. */
+private val LaneMargin = 64.dp
+
+@Composable
+fun Timeline(vm: EditorViewModel, view: ProjectView, modifier: Modifier = Modifier) {
+    val timeline = vm.timeline
+    val density = LocalDensity.current
+    val headerPx = with(density) { HeaderWidth.toPx() }
+    // Rows run top to bottom, the z-order bottom to top.
+    val rows = remember(view.tracks) { view.tracks.asReversed() }
+
+    Column(
+        modifier.clipToBounds().pinchToZoom(timeline::zoom).scrub(vm).drawWithContent {
+            drawContent()
+            // With nothing to point at it would only cross out the hint.
+            if (rows.isNotEmpty()) playhead(timeline, view, headerPx)
+        },
+    ) {
+        Row(Modifier.height(RulerHeight)) {
+            QuantizeSwitch(view.quantize, Modifier.width(HeaderWidth).fillMaxHeight()) { vm.toggleQuantize() }
+            Ruler(timeline, view, Modifier.weight(1f).fillMaxHeight().onSizeChanged { timeline.width = it.width })
+        }
+        if (rows.isEmpty()) {
+            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.TopCenter) {
+                Text(stringResource(R.string.timeline_empty), color = Palette.Dim, style = MaterialTheme.typography.bodyMedium)
+            }
+        } else {
+            Row(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                Column(Modifier.width(HeaderWidth)) {
+                    rows.forEachIndexed { row, track ->
+                        key(track.id) { TrackHeader(vm, track, row, rows.size, Modifier.rowShift(timeline, row)) }
+                    }
+                }
+                Box(Modifier.weight(1f)) {
+                    Column(
+                        Modifier.clickable(interactionSource = null, indication = null) { vm.select(EditorViewModel.NONE) }
+                            .clipToBounds(),
+                    ) {
+                        rows.forEachIndexed { row, track ->
+                            key(track.id) { Lane(vm, view, rows, row, track, Modifier.rowShift(timeline, row)) }
+                        }
+                    }
+                    LandingGhost(timeline, view, rows)
+                }
+            }
+        }
+    }
+    EdgeScroll(vm)
+}
+
+/** Sits at the head of the ruler, whose lines it makes clips hold on to. */
+@Composable
+private fun QuantizeSwitch(on: Boolean, modifier: Modifier, onToggle: () -> Unit) {
+    val name = stringResource(R.string.quantize)
+    val color = if (on) Palette.Ink else Palette.Dim
+    Row(
+        modifier.toggleable(on, role = Role.Switch) { onToggle() }.testTag("quantize")
+            .semantics { contentDescription = name }.padding(horizontal = 6.dp, vertical = 4.dp)
+            .background(if (on) Palette.Line else Palette.Ground, MaterialTheme.shapes.small),
+        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Grid, null, Modifier.size(16.dp), tint = color)
+        Text(
+            stringResource(R.string.quantize_short),
+            Modifier.clearAndSetSemantics { }, color = color, style = MaterialTheme.typography.labelMedium, softWrap = false,
+        )
+    }
+}
+
+/** While a header is dragged, its row follows the finger and the rows it passes make room. */
+private fun Modifier.rowShift(timeline: TimelineState, row: Int) = graphicsLayer {
+    val drag = timeline.trackDrag ?: return@graphicsLayer
+    val height = TrackHeight.toPx()
+    translationY = when (row) {
+        drag.from -> timeline.trackDragOffset
+        in drag.from + 1..drag.to -> -height
+        in drag.to until drag.from -> height
+        else -> 0f
+    }
+    alpha = if (row == drag.from) 0.85f else 1f
+}
+
+private fun Modifier.pinchToZoom(onZoom: (Float) -> Unit) = pointerInput(Unit) {
+    awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        do {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            if (event.changes.count { it.pressed } > 1) {
+                onZoom(event.calculateZoom())
+                event.changes.forEach { it.consume() }
+            }
+        } while (event.changes.any { it.pressed })
+    }
+}
+
+/** Dragging the timeline moves the playhead, always by whole frames. */
+@Composable
+private fun Modifier.scrub(vm: EditorViewModel): Modifier {
+    var rest by remember { mutableFloatStateOf(0f) }
+    val state = remember(vm) {
+        ScrollableState { delta ->
+            val timeline = vm.timeline
+            val rate = vm.state.value.rate
+            val wanted = rest - delta
+            val frame = rate.sampleToFrame((timeline.originSample + timeline.samples(wanted)).coerceAtLeast(0))
+            val before = timeline.originSample
+            if (frame != vm.playhead) vm.seek(frame)
+            // What did not add up to a whole frame waits for the next move, except at the ends.
+            val moved = (timeline.originSample - before).toFloat() / timeline.samplesPerPx
+            rest = if (frame == vm.playhead) wanted - moved else 0f
+            delta
+        }
+    }
+    return scrollable(
+        state,
+        Orientation.Horizontal,
+        flingBehavior = ScrollableDefaults.flingBehavior(),
+    )
+}
+
+/** Holding a clip near the side of the screen keeps the timeline moving. */
+@Composable
+private fun EdgeScroll(vm: EditorViewModel) {
+    val timeline = vm.timeline
+    val dragging = timeline.clipDrag != null
+    val zone = with(LocalDensity.current) { 28.dp.toPx() }
+    LaunchedEffect(dragging) {
+        while (dragging) {
+            withFrameNanos { }
+            val x = timeline.fingerX
+            val step = when {
+                x < zone -> x - zone
+                x > timeline.width - zone -> x - (timeline.width - zone)
+                else -> 0f
+            }
+            if (step != 0f) {
+                val rate = vm.state.value.rate
+                val target = timeline.originSample + timeline.samples(step / 3)
+                val frame = rate.sampleToFrame(target.coerceAtLeast(0))
+                if (frame != vm.playhead) vm.seek(frame)
+                timeline.dragAgain?.invoke()
+            }
+        }
+    }
+}
+
+@Composable
+private fun Lane(vm: EditorViewModel, view: ProjectView, rows: List<TrackView>, row: Int, track: TrackView, modifier: Modifier) {
+    val timeline = vm.timeline
+    val margin = with(LocalDensity.current) { LaneMargin.roundToPx() }
+    Layout(
+        content = { track.clips.forEach { clip -> key(clip.id) { Clip(vm, view, rows, row, track, clip) } } },
+        modifier = modifier.fillMaxWidth().height(TrackHeight).background(Palette.Well)
+            .drawBehind { drawLine(Palette.Line, Offset(0f, size.height), Offset(size.width, size.height)) }
+            .graphicsLayer { alpha = if (track.visible || track.kind == Kind.Audio) 1f else 0.4f },
+    ) { measurables, constraints ->
+        // Reading the timeline here moves clips by layout alone, without recomposing them.
+        val width = constraints.maxWidth
+        val low = -margin.toLong()
+        val high = width + margin.toLong()
+        layout(width, constraints.maxHeight) {
+            measurables.forEachIndexed { i, measurable ->
+                val clip = track.clips[i]
+                val left = timeline.x(timeline.start(clip)).coerceIn(low, high).toInt()
+                val right = timeline.x(timeline.end(clip)).coerceIn(low, high).toInt()
+                measurable.measure(Constraints.fixed((right - left).coerceAtLeast(1), constraints.maxHeight)).place(left, 0)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Clip(vm: EditorViewModel, view: ProjectView, rows: List<TrackView>, row: Int, track: TrackView, clip: ClipView) {
+    val timeline = vm.timeline
+    val haptics = LocalHapticFeedback.current
+    val kind = view.kindOf(clip)
+    val isSelected = vm.selected == clip.id
+    val asset = view.asset(clip.asset)
+    val name = asset?.name ?: clip.style?.text.orEmpty()
+    val gone = asset != null && asset.id in vm.missing
+    val rate = view.rate
+    val description = stringResource(
+        R.string.clip_description,
+        stringResource(kind.label) + " " + name,
+        rate.timecode(rate.sampleToFrame(clip.startSample)),
+        rate.timecode(rate.sampleToFrame(clip.endSample)),
+    )
+    val current by rememberUpdatedState(clip)
+    val currentRows by rememberUpdatedState(rows)
+    val currentRow by rememberUpdatedState(row)
+    val shape = RoundedCornerShape(4.dp)
+
+    Box(
+        Modifier.testTag("clip ${clip.id}").padding(horizontal = 0.5.dp, vertical = 5.dp)
+            .graphicsLayer { alpha = if (timeline.clipDrag?.clip == clip.id) 0.3f else 1f }
+            .clip(shape)
+            .background(Palette.of(kind).copy(alpha = if (gone) 0.35f else 1f))
+            .then(if (isSelected) Modifier.border(2.dp, Palette.Ink, shape) else Modifier)
+            .semantics {
+                contentDescription = description
+                selected = isSelected
+            }
+            .clickable(interactionSource = null, indication = null) { vm.select(clip.id) }
+            .pointerInput(clip.id) {
+                var dx = 0f
+                var dy = 0f
+                var grabY = 0f
+                var from = 0L
+                var origin = 0L
+                fun move() {
+                    val hovered = currentRow + floor((grabY + dy) / TrackHeight.toPx()).toInt()
+                    val over = currentRows[hovered.coerceIn(currentRows.indices)]
+                    vm.drag(current, over.id, from + timeline.samples(dx) + timeline.originSample - origin)
+                }
+                fun finish(commit: Boolean) {
+                    timeline.dragAgain = null
+                    vm.drop(commit)
+                }
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { grab ->
+                        if (vm.beginDrag(current)) {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            dx = 0f
+                            dy = 0f
+                            grabY = grab.y
+                            from = current.startSample
+                            origin = timeline.originSample
+                            val left = timeline.x(from).coerceAtLeast(-LaneMargin.roundToPx().toLong())
+                            timeline.fingerX = left + grab.x
+                            timeline.dragAgain = ::move
+                            move()
+                        }
+                    },
+                    onDragEnd = { finish(commit = true) },
+                    onDragCancel = { finish(commit = false) },
+                    onDrag = { change, amount ->
+                        change.consume()
+                        if (timeline.clipDrag != null) {
+                            dx += amount.x
+                            dy += amount.y
+                            timeline.fingerX += amount.x
+                            move()
+                        }
+                    },
+                )
+            },
+    ) {
+        // The name stays in sight while the start of the clip is off to the left.
+        val hidden: Density.() -> Int = { (-timeline.x(timeline.start(clip))).coerceIn(0, LaneMargin.roundToPx().toLong()).toInt() }
+        Column(
+            Modifier.offset { IntOffset(hidden(), 0) }.padding(horizontal = if (isSelected) 14.dp else 8.dp, vertical = 5.dp)
+                .align(Alignment.CenterStart),
+        ) {
+            Text(name, color = Palette.OnClip, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (gone) {
+                Text(
+                    stringResource(R.string.missing_file),
+                    color = Palette.Ink, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (isSelected && !track.locked) {
+            TrimHandle(vm, clip, end = false, Modifier.align(Alignment.CenterStart).testTag("trim start"))
+            TrimHandle(vm, clip, end = true, Modifier.align(Alignment.CenterEnd).testTag("trim end"))
+        }
+    }
+}
+
+@Composable
+private fun TrimHandle(vm: EditorViewModel, clip: ClipView, end: Boolean, modifier: Modifier) {
+    val timeline = vm.timeline
+    val current by rememberUpdatedState(clip)
+    val description = stringResource(if (end) R.string.trim_end else R.string.trim_start)
+    Box(
+        modifier.width(HandleWidth).fillMaxHeight()
+            .semantics { contentDescription = description }
+            .drawBehind {
+                val bar = Size(5.dp.toPx(), size.height)
+                val x = if (end) size.width - bar.width else 0f
+                drawRect(Palette.Ink, Offset(x, 0f), bar)
+                val grip = Offset(x + bar.width / 2, size.height / 2)
+                drawLine(Palette.OnClip, grip.copy(y = grip.y - 6.dp.toPx()), grip.copy(y = grip.y + 6.dp.toPx()), 1.dp.toPx())
+            }
+            .pointerInput(clip.id, end) {
+                var dx = 0f
+                var from = 0L
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        dx = 0f
+                        from = if (end) current.endSample else current.startSample
+                    },
+                    onDragEnd = { vm.finishTrim(commit = true) },
+                    onDragCancel = { vm.finishTrim(commit = false) },
+                    onHorizontalDrag = { change, amount ->
+                        change.consume()
+                        dx += amount
+                        vm.trim(current, end, from + timeline.samples(dx))
+                    },
+                )
+            },
+    )
+}
+
+/** Shows exactly where a dragged clip will land, as the core sees it. */
+@Composable
+private fun LandingGhost(timeline: TimelineState, view: ProjectView, rows: List<TrackView>) {
+    Box(
+        Modifier.fillMaxWidth().height(TrackHeight * rows.size).clipToBounds().drawBehind {
+            val drag = timeline.clipDrag ?: return@drawBehind
+            val row = rows.indexOfFirst { it.id == drag.track }
+            val clip = view.clip(drag.clip) ?: return@drawBehind
+            val height = TrackHeight.toPx()
+            val start = drag.landing ?: drag.at
+            val low = -size.width.toLong()
+            val high = 2 * size.width.toLong()
+            val left = timeline.x(start).coerceIn(low, high).toFloat()
+            val right = timeline.x(start + drag.length).coerceIn(low, high).toFloat()
+            val top = Offset(left, row * height + 5.dp.toPx())
+            val box = Size((right - left).coerceAtLeast(1f), height - 10.dp.toPx())
+            val corner = CornerRadius(4.dp.toPx())
+            if (drag.landing != null) {
+                drawRoundRect(Palette.of(view.kindOf(clip)), top, box, corner, alpha = 0.85f)
+                drawRoundRect(Palette.Ink, top, box, corner, style = Stroke(2.dp.toPx()))
+            } else {
+                drawRoundRect(Palette.Warning, top, box, corner, style = Stroke(2.dp.toPx()))
+            }
+        },
+    )
+}
+
+/**
+ * The line stands for the current frame. Zoomed in far enough it opens up to the full width of
+ * that frame, so that it is plain which picture a cut keeps.
+ */
+private fun DrawScope.playhead(timeline: TimelineState, view: ProjectView, left: Float) {
+    val x = left + (size.width - left) / 2
+    val rate = view.rate
+    val frame = rate.sampleToFrame(timeline.originSample)
+    val width = (rate.frameToSample(frame + 1) - rate.frameToSample(frame)).toFloat() / timeline.samplesPerPx
+    if (width > 4.dp.toPx()) drawRect(Palette.Ink, Offset(x, 0f), Size(width, size.height), alpha = 0.16f)
+    drawRect(Palette.Ink, Offset(x - 1.dp.toPx(), 0f), Size(2.dp.toPx(), size.height))
+}
+
+/** Label spacing in frames for the current zoom: whole frames up close, round times further out. */
+internal fun rulerStep(framesPerSecond: Long, pxPerFrame: Float, minPx: Float): Long {
+    val fine = listOf(1L, 2L, 5L, 10L).filter { it < framesPerSecond }
+    val seconds = listOf(1L, 2L, 5L, 10L, 30L, 60L, 120L, 300L, 600L, 1800L, 3600L).map { it * framesPerSecond }
+    return (fine + seconds).firstOrNull { it * pxPerFrame >= minPx } ?: seconds.last()
+}
+
+@Composable
+private fun Ruler(timeline: TimelineState, view: ProjectView, modifier: Modifier) {
+    val measurer: TextMeasurer = rememberTextMeasurer(cacheSize = 32)
+    val style = MaterialTheme.typography.labelSmall.copy(color = Palette.Dim, fontFeatureSettings = Timecode.fontFeatureSettings)
+    Box(
+        modifier.testTag("ruler").clipToBounds().drawBehind {
+            val rate = view.rate
+            val spp = timeline.samplesPerPx
+            val half = size.width.toLong() / 2
+            val first = rate.sampleToFrame((timeline.originSample - half * spp).coerceAtLeast(0))
+            val last = rate.sampleToFrame(timeline.originSample + half * spp) + 1
+            val pxPerFrame = rate.frameToSample(1000) / 1000f / spp
+            val perSecond = (rate.num + rate.den - 1L) / rate.den
+            val step = rulerStep(perSecond, pxPerFrame, 72.dp.toPx())
+            if (pxPerFrame >= 5.dp.toPx()) {
+                for (frame in first..last) tick(timeline.x(rate.frameToSample(frame)), 5.dp.toPx())
+            } else {
+                val minor = (step / 5).coerceAtLeast(1)
+                for (frame in first / minor * minor..last step minor) tick(timeline.x(rate.frameToSample(frame)), 5.dp.toPx())
+            }
+            for (frame in first / step * step..last step step) {
+                val x = timeline.x(rate.frameToSample(frame))
+                tick(x, 10.dp.toPx())
+                drawText(measurer.measure(rate.timecode(frame), style), topLeft = Offset(x + 4.dp.toPx(), 2.dp.toPx()))
+            }
+        },
+    )
+}
+
+private fun DrawScope.tick(x: Long, height: Float) =
+    drawLine(Palette.Dim, Offset(x.toFloat(), size.height - height), Offset(x.toFloat(), size.height), 1.dp.toPx())
