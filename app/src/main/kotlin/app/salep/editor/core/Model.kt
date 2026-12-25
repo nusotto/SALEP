@@ -395,7 +395,7 @@ data class ClipView(
     val cut: CutView? = null,
 ) {
     /** The moment of its file that is to be seen at [sample] of the timeline. */
-    fun sourceUsAt(sample: Long): Long = sourceUs + (sample - startSample).coerceAtLeast(0) * speed * 1000 / SAMPLE_RATE
+    fun sourceUsAt(sample: Long): Long = (sourceUs + (sample - startSample) * speed * 1000 / SAMPLE_RATE).coerceAtLeast(0)
 }
 
 /** A transition can last up to [longest] frames here. */

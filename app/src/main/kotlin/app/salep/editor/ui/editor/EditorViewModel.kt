@@ -62,6 +62,10 @@ class EditorViewModel(
     val state: StateFlow<ProjectView> = session.state
     val timeline = TimelineState()
 
+    /** While an export needs the decoders. */
+    private var resting by mutableStateOf(false)
+    internal val art = ClipArt(library, viewModelScope) { playing || resting }
+
     /** The current frame. Changes only through [seek] and while playing. */
     var playhead by mutableLongStateOf(0L)
         private set
@@ -170,7 +174,10 @@ class EditorViewModel(
 
     fun setSurface(surface: Surface?, width: Int, height: Int) = engine.setSurface(surface, width, height)
 
-    fun rest(on: Boolean) = engine.rest(on)
+    fun rest(on: Boolean) {
+        resting = on
+        engine.rest(on)
+    }
 
     /** Leaving the screen: stop, and write what is not written yet. Returns whether that worked. */
     fun pauseAndSave(): Boolean {

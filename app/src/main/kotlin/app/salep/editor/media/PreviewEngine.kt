@@ -44,4 +44,10 @@ interface MediaLibrary {
      * pixels high. With [exact] it is that very frame, otherwise one close by that is quick to get.
      */
     suspend fun still(asset: Asset, us: Long, height: Int, exact: Boolean): Bitmap? = null
+
+    /**
+     * How loud a file is, up to 255, in steps of a hundredth of a second: [steps] of them, or as
+     * many as there are, beginning with step [from].
+     */
+    suspend fun loudness(asset: Asset, from: Long, steps: Int): ByteArray? = null
 }

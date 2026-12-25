@@ -49,6 +49,10 @@ class DeviceLibrary(context: Context) : MediaLibrary {
         }.getOrNull()
     }
 
+    override suspend fun loudness(asset: Asset, from: Long, steps: Int): ByteArray? = withContext(Dispatchers.IO) {
+        runCatching { NativeMedia.loudness(host.openFd(asset.uri), from, steps) }.getOrNull()
+    }
+
     private fun pictureOf(uri: Uri, height: Int): Bitmap =
         ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE

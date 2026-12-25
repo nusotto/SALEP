@@ -454,16 +454,29 @@ private fun Clip(
                 )
             },
     ) {
+        if (asset != null && !gone) {
+            Spacer(
+                Modifier.fillMaxSize().drawBehind {
+                    if (kind == Kind.Audio) wave(vm.art, timeline, current, asset, left()) else stills(vm.art, timeline, current, asset, left())
+                },
+            )
+        }
         if (clip.keys.isNotEmpty()) Spacer(Modifier.fillMaxSize().drawBehind { keys(timeline, clip, left(), isSelected) })
         // The name stays in sight while the start of the clip is off to the left.
         val hidden: Density.() -> Int = { (-timeline.x(timeline.start(clip))).coerceIn(0, LaneMargin.roundToPx().toLong()).toInt() }
         val side = if (isSelected) 14.dp else 8.dp
+        val picture = kind.isPicture && !gone
         Column(
             // Beside the button on the cut.
             Modifier.offset { IntOffset(hidden(), 0) }.padding(if (clip.cut == null) side else 16.dp, 5.dp, side, 5.dp)
-                .align(Alignment.CenterStart),
+                .align(if (asset == null || gone) Alignment.CenterStart else Alignment.TopStart),
         ) {
-            Text(pace + name, color = Palette.OnClip, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                pace + name,
+                // Pictures are of any colour, the name is not to get lost among them.
+                if (picture) Modifier.offset(x = (-4).dp).background(Palette.of(kind), shape).padding(horizontal = 4.dp) else Modifier,
+                color = Palette.OnClip, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
             if (gone) {
                 Text(
                     stringResource(R.string.missing_file),
@@ -492,7 +505,8 @@ private fun DrawScope.keys(timeline: TimelineState, clip: ClipView, left: Long, 
             lineTo(x - reach, y)
             close()
         }
-        drawPath(path, Palette.OnClip, alpha = if (strong) 1f else 0.6f)
+        drawPath(path, Palette.OnClip, style = Stroke(2.dp.toPx()))
+        drawPath(path, Palette.Ink, alpha = if (strong) 1f else 0.7f)
     }
 }
 

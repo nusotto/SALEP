@@ -2,7 +2,9 @@ package app.salep.editor.ui
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Paint
 import android.net.Uri
+import android.os.Looper
 import android.view.Surface
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
@@ -20,9 +22,9 @@ import app.salep.editor.core.Transition
 import app.salep.editor.core.TransitionKind
 import app.salep.editor.data.ProjectSummary
 import app.salep.editor.freeSession
+import app.salep.editor.media.Fonts
 import app.salep.editor.media.MediaLibrary
 import app.salep.editor.media.PreviewEngine
-import app.salep.editor.media.Fonts
 import app.salep.editor.ui.editor.EditorScreen
 import app.salep.editor.ui.editor.EditorViewModel
 import app.salep.editor.ui.editor.Panel
@@ -30,11 +32,15 @@ import app.salep.editor.ui.home.HomeScreen
 import app.salep.editor.ui.home.NewProjectScreen
 import app.salep.editor.ui.theme.SalepTheme
 import java.io.File
+import java.time.Duration
+import kotlin.math.abs
+import kotlin.math.sin
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /** Draws every screen into `app/build/screens`, in the sizes that lay out differently. */
@@ -67,16 +73,20 @@ class ScreenshotTest {
         compose.runOnIdle(act)
         if (type.isNotEmpty()) compose.onNodeWithTag("time field").performTextInput(type)
         compose.waitForIdle()
-        val file = File("build/screens/$name.png").apply { parentFile!!.mkdirs() }
-        val image = compose.runOnIdle {
+        fun draw() = compose.runOnIdle {
             val window = compose.activity.window.decorView
             Bitmap.createBitmap(window.width, window.height, Bitmap.Config.ARGB_8888).also { window.draw(Canvas(it)) }
         }
+        // Drawing for the first time tells what the timeline needs, which then takes a moment to come.
+        draw()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+        val image = draw()
+        val file = File("build/screens/$name.png").apply { parentFile!!.mkdirs() }
         file.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
         assertTrue(file.length() > 5_000)
     }
 
-    private fun editor(): EditorViewModel {
+    private fun editor(library: MediaLibrary = Shelf): EditorViewModel {
         Fonts.open(compose.activity)
         val rate = FrameRate(30_000, 1001)
         val session = freeSession("Boğaz turu", 1920, 1080, rate)
@@ -90,7 +100,7 @@ class ScreenshotTest {
         put(asset(Kind.Video, "eski-iskele.mp4", 4), 9)
         put(asset(Kind.Image, "martı.jpg", 0), 4)
         session.apply(Command.InsertText(TextStyle("Boğaz'da bir gün"), null, rate.frameToSample(15)))
-        return EditorViewModel(session, NoEngine, Shelf) {}
+        return EditorViewModel(session, NoEngine, library) {}
     }
 
     @Test
@@ -115,6 +125,50 @@ class ScreenshotTest {
     fun editorIdle() {
         val vm = editor()
         shoot("editor", act = { vm.seek(120) }) { EditorScreen(vm, {}, {}) }
+    }
+
+    /** Stand-ins for what decoding gives: a bright and a dark landscape, and a song. */
+    private object Scenes : MediaLibrary by Shelf {
+        override suspend fun still(asset: Asset, us: Long, height: Int, exact: Boolean): Bitmap {
+            val bitmap = Bitmap.createBitmap(height * 16 / 9, height, Bitmap.Config.ARGB_8888)
+            val (wide, high) = bitmap.width.toFloat() to height.toFloat()
+            fun paint(color: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
+            val dark = us / 1_000_000 % 4 >= 2
+            Canvas(bitmap).run {
+                drawColor(if (dark) 0xFF1D2B45.toInt() else 0xFFF3C78A.toInt())
+                drawCircle(wide * (0.2f + us % 4_000_000 / 6_000_000f), high * 0.35f, high * 0.16f, paint(if (dark) 0xFFE8E6D8.toInt() else 0xFFFFF4C9.toInt()))
+                drawRect(0f, high * 0.68f, wide, high, paint(if (dark) 0xFF0E1626.toInt() else 0xFF3E7C8C.toInt()))
+            }
+            return bitmap
+        }
+
+        override suspend fun loudness(asset: Asset, from: Long, steps: Int) = ByteArray(steps) {
+            val at = (from + it) / 100.0
+            ((0.35 + 0.3 * abs(sin(at * 3.1)) + 0.3 * abs(sin(at * 17.0)) * abs(sin(at * 0.7))) * 255).toInt().toByte()
+        }
+    }
+
+    @Test
+    fun editorArt() {
+        val vm = editor(Scenes)
+        val clip = vm.state.value.tracks.first { it.kind == Kind.Video }.clips[1].id
+        shoot("editor-art", act = {
+            vm.run(Command.SetSpeed(clip, 2000))
+            vm.run(Command.SetKey(clip, vm.state.value.clip(clip)!!.startSample + 20_000, true))
+            vm.seek(110)
+        }) { EditorScreen(vm, {}, {}) }
+    }
+
+    @Test
+    fun editorArtSelected() {
+        val vm = editor(Scenes)
+        val clip = vm.state.value.tracks.first { it.kind == Kind.Video }.clips[1].id
+        shoot("editor-art-selected", act = {
+            vm.run(Command.SetKey(clip, vm.state.value.clip(clip)!!.startSample + 30_000, true))
+            vm.seek(120)
+            vm.select(clip)
+            vm.timeline.zoom(2.4f)
+        }) { EditorScreen(vm, {}, {}) }
     }
 
     @Test
