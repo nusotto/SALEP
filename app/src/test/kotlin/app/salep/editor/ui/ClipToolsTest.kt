@@ -194,6 +194,7 @@ class MagnetScreenTest : EditorBench(EditorSession.create("Deneme", 1920, 1080, 
         show()
         compose.onNodeWithTag("magnet").assertIsOn().performClick().assertIsOff()
         compose.onNodeWithText("Mıknatıs kapalı", substring = true).assertIsDisplayed()
+        compose.onNodeWithContentDescription("V1 kanalının seçenekleri").assertIsDisplayed()
         compose.runOnIdle { vm.select(clips[1]) }
         press("Klibi sil")
         assertEquals(at(120), now(clips[2]).startSample)

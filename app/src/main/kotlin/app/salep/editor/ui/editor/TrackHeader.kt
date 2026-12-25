@@ -53,7 +53,7 @@ import kotlin.math.roundToInt
 
 /** Reorders, names and switches a track. The rest of its options open from the name. */
 @Composable
-fun TrackHeader(vm: EditorViewModel, track: TrackView, row: Int, rowCount: Int, modifier: Modifier = Modifier) {
+fun TrackHeader(vm: EditorViewModel, track: TrackView, holds: Boolean, row: Int, rowCount: Int, modifier: Modifier = Modifier) {
     val label = track.label()
     val color = Palette.of(track.kind)
     Row(
@@ -65,7 +65,7 @@ fun TrackHeader(vm: EditorViewModel, track: TrackView, row: Int, rowCount: Int, 
     ) {
         Column(Modifier.width(40.dp).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
             Handle(vm, track, label, row, rowCount, Modifier.weight(1f))
-            Name(vm, track, label, Modifier.weight(1f))
+            Name(vm, track, label, holds, Modifier.weight(1f))
         }
         if (track.kind == Kind.Audio) {
             Switch(vm, track, TrackFlag.Muted, stringResource(R.string.track_muted, label))
@@ -106,9 +106,8 @@ private fun Handle(vm: EditorViewModel, track: TrackView, label: String, row: In
 }
 
 @Composable
-private fun Name(vm: EditorViewModel, track: TrackView, label: String, modifier: Modifier) {
+private fun Name(vm: EditorViewModel, track: TrackView, label: String, holds: Boolean, modifier: Modifier) {
     var open by remember { mutableStateOf(false) }
-    val holds = track.main && vm.state.value.magnet
     val description = stringResource(if (holds) R.string.track_options_main else R.string.track_options, label)
     Box(
         modifier.fillMaxWidth().testTag("track ${track.id}")

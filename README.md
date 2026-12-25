@@ -2,13 +2,18 @@
 
 Android için kare hassasiyetinde, çok kanallı bir video düzenleyici. Zaman çizelgesi, düzenleme kuralları, önizleme ve MP4 çıktısı Rust ile; arayüz Kotlin ve Jetpack Compose ile yazıldı.
 
-- Tuvalin boyutunu, en-boy oranını ve sabit kare hızını (23,976'dan 60'a) proje başında seçersin.
+- Tuvalin boyutunu, en-boy oranını ve sabit kare hızını (23,976'dan 60'a) proje başında seçersin. En-boy oranını sonradan da değiştirebilirsin.
 - Video, görsel, metin ve ses için istediğin kadar kanal ekler, sürükleyerek sıralar, gizler, kilitler, sessize alırsın.
 - Cetvele dokunarak o ana gider, bütün videoyu gösteren şeritle uzağa atlar, düğmelerle kare kare ilerler ya da süreye dokunup gideceğin zamanı yazarsın. Çizgi, yakınındaki kesimlere tutunur.
-- Klipleri kaydırır, uyumlu kanallar arasında taşır, böler, iki ucundan kırparsın.
+- Klipleri kaydırır, uyumlu kanallar arasında taşır, böler, iki ucundan kırpar, çoğaltırsın. Video kliplerinde kareleri, ses kliplerinde dalgayı görürsün.
+- "Mıknatıs" açıkken ana kanalda boşluk kalmaz: sildiğin, kısalttığın ya da araya koyduğun her şeyde sonraki klipler ve onlara bağlı yazılar, sesler birlikte kayar. Kapatınca her klip bıraktığın yerde kalır.
+- Görüntüyü önizlemenin üstünde parmakla taşır, iki parmakla büyütür ve döndürürsün. Aynısını panelde sayılarla da yaparsın; opaklık, ayna ve kırpma da oradadır. Anahtar karelerle zaman içinde hareket ettirirsin.
+- Klibi 0,1× ile 10× arasında hızlandırır ya da yavaşlatırsın, sesin perdesi bozulmaz. Bir kareyi dondurursun. Sesi %200'e kadar açar, yumuşak başlatıp bitirir, videodan ayırırsın.
+- Yazıya 11 gömülü fonttan birini, kontur, gölge ya da hazır bir stil verirsin. Emoji çıkartmaları eklersin. Her görüntüye ve yazıya giriş, çıkış ve döngü animasyonu koyabilirsin.
 - Yan yana iki klibin arasındaki düğmeden 32 hazır geçişten birini seçersin: yumuşak, itme ve silme, şekiller, hareketli, üç boyutlu ve komik. Üç boyutlularda eski görüntü takla atar, fırlar, sayfa gibi çevrilir ya da cam gibi kırılır; yenisi arkasından çıkar. Süresini ayarlar, istersen kanaldaki bütün kesimlere uygularsın. Videonun süresi değişmez.
 - "Hizala" açıkken her şey karelere oturur. Kapalıyken görüntü yine karelerde kalır, ses serbest kalır. Tek bir ses kanalını kare aralarına da açabilirsin.
-- Sonucu H.264 ve AAC içeren bir MP4 olarak Movies/SALEP klasörüne kaydeder.
+- Sonucu H.264 ve AAC içeren bir MP4 olarak Movies/SALEP klasörüne kaydeder. Çözünürlüğü (480p'den 4K'ya), kare hızını ve kaliteyi dışa aktarırken seçer, yaklaşık dosya boyutunu önceden görürsün.
+- Projeleri yeniden adlandırır, kopyalar, silersin.
 
 Android 11 (API 30) ve üstünde çalışır, Android 16'yı (API 36) hedefler. Arayüz Türkçe ve İngilizce.
 
@@ -82,7 +87,11 @@ app                Arayüz, dosya seçme, kayıt, ön plan hizmeti.
 
 **Önizleme ve çıktı aynı koddan geçer.** İkisi de aynı planı aynı birleştiriciyle çizer. Önizlemenin saati hoparlördür; görüntü geç kalırsa kare atlar. Çıktı hiçbir kareyi atlamaz.
 
-Ayrıntılar: [tasarım](docs/superpowers/specs/2026-12-24-salep-editor-design.md).
+**Hız kesirsiz saklanır.** Klip hızı binde olarak, kaynaktaki yer de ondan hesaplanarak tutulur. Hızlandırılmış bir klibi bölsen de iki yarı, bölünmemiş klibin tam olarak aynı karelerini gösterir.
+
+Ayrıntılar: [ilk tasarım](docs/superpowers/specs/2026-12-24-salep-editor-design.md), [klip araçları, hareket ve mıknatıs](docs/superpowers/specs/2026-12-25-salep-clip-tools-design.md).
+
+Gömülü fontların hepsi SIL Open Font License ile gelir. Lisans metinleri fontların yanında, `app/src/main/assets/fonts` içindedir.
 
 ## Bilinen sınırlar
 
@@ -91,5 +100,10 @@ Ayrıntılar: [tasarım](docs/superpowers/specs/2026-12-24-salep-editor-design.m
 - Android, arka planda çıktı almaya günde birkaç saat izin verir. Süre dolunca çıktı durur ve uygulama nedenini söyler.
 - Geçiş, kliplerin kırpılmış kısmını gösterir. O kısım yoksa ilk ya da son kare donar. Bölünüp hiç kırpılmamış bir klibin iki yarısı arasında çapraz geçiş ve silme görünmez, çünkü iki yanda aynı görüntü sürer.
 - Geçiş sırasında iki video birden çözülür. Yavaş telefonlarda önizleme o anda kare atlayabilir; çıktı hiç kare atlamaz.
+- Hızlandırılmış videoda çözülecek kare de artar. 10×'e yaklaşınca önizleme kare atlayabilir; çıktı atlamaz.
+- Kesimin geçiş olan ucunda giriş ya da çıkış animasyonu oynamaz.
+- Çizelgedeki kareler en yakın anahtar kareden gelir, tam o anı göstermeyebilir; kırpmayı ve aynayı da göstermez. Kesin görüntü önizlemededir.
+- Yeni sürümle kaydedilen projeyi eski sürüm açmaz, "güncelle" der. Eski projeler yeni sürümde açılır ve mıknatıs onlarda kapalı gelir.
+- Bir klibi tersten oynatma, filtre, renk ayarı ve yeşil perde yok.
 - HDR videolar SDR'ye çevrilir. Çevirmeyi desteklemeyen cihazlarda renkler soluk görünebilir.
 - Aynı karede üst üste altıdan fazla video, telefonun kod çözücü sınırına takılabilir.

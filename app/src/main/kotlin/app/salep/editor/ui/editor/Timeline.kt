@@ -143,7 +143,7 @@ fun Timeline(vm: EditorViewModel, view: ProjectView, modifier: Modifier = Modifi
             Row(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 Column(Modifier.width(HeaderWidth)) {
                     rows.forEachIndexed { row, track ->
-                        key(track.id) { TrackHeader(vm, track, row, rows.size, Modifier.rowShift(timeline, row)) }
+                        key(track.id) { TrackHeader(vm, track, track.main && view.magnet, row, rows.size, Modifier.rowShift(timeline, row)) }
                     }
                 }
                 Box(Modifier.weight(1f)) {

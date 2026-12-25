@@ -8,6 +8,7 @@ import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import app.salep.editor.core.Command
+import app.salep.editor.core.Crop
 import app.salep.editor.core.FrameRate
 import app.salep.editor.core.Kind
 import app.salep.editor.core.Placement
@@ -16,6 +17,7 @@ import app.salep.editor.core.Transition
 import app.salep.editor.core.TransitionKind
 import app.salep.editor.media.ExportState
 import app.salep.editor.media.Exporter
+import app.salep.editor.media.FilmSettings
 import java.io.File
 import java.io.FileNotFoundException
 import org.junit.Assert.assertEquals
@@ -58,6 +60,43 @@ class ExportTest {
         val checked = listOf(0, 1, 2, 5, 6, 7, 28, 29, 30, 31, 44, 60, 73, 74)
         val expected = checked.map { f -> (if (f < 30) f else f + 15) * 25 / 30 }
         assertEquals(expected, frames(film, checked).map { it.number() })
+    }
+
+    @Test
+    fun aFasterAndAStandingClipShowTheRightFrames() {
+        val p = project(320, 180, FrameRate(30, 1))
+        val clip = p.put("counter.mp4", 0)
+        p.apply(Command.SetSpeed(clip, 2000))
+        assertEquals(45L, p.state.value.durationFrames)
+        // From frame 20 on the picture stands still for ten frames, then the rest goes on.
+        val still = p.apply(Command.Freeze(clip, p.rate.frameToSample(20)))!!
+        p.apply(Command.TrimEnd(still, p.rate.frameToSample(30)))
+        val rest = p.state.value.tracks.flatMap { it.clips }.single { it.id != clip && it.id != still }
+        p.apply(Command.MoveClip(rest.id, p.state.value.trackOf(rest.id)!!.id, p.rate.frameToSample(30)))
+        assertEquals(55L, p.state.value.durationFrames)
+
+        val film = p.export()
+        fun source(frame: Int) = frame * 2 * 25 / 30
+        val expected = (0 until 55).associateWith { f -> source(if (f < 20) f else if (f < 30) 20 else f - 10) }
+        val pictures = allFrames(film)
+        assertEquals(expected, pictures.indices.associateWith { pictures[it].number() })
+        // What was heard after a second now comes after half of one.
+        val onset = loudness(film).first { (_, level) -> level > 3_000 }.first
+        assertEquals("sound at twice the speed", 500_000, onset, 30_000)
+    }
+
+    @Test
+    fun aFilmCanHaveAnotherSizeAndRate() {
+        val p = project(320, 180, FrameRate(30, 1))
+        p.put("counter.mp4", 0)
+        for ((width, height, rate) in listOf(Triple(640, 360, FrameRate(60, 1)), Triple(320, 180, FrameRate(24, 1)))) {
+            val film = allFrames(p.export(FilmSettings(width, height, rate)))
+            assertEquals("three seconds", 3 * rate.num, film.size)
+            assertEquals(width to height, film[0].width to film[0].height)
+            // The same moments of the project, which has 30 frames a second, of a file with 25.
+            val expected = film.indices.map { it * 30 / rate.num * 25 / 30 }
+            assertEquals("at ${rate.num}", expected, film.map { it.number() })
+        }
     }
 
     @Test
@@ -130,6 +169,55 @@ class ExportTest {
         assertEquals("from the FLAC file", 1_501_000, onset(1_501_000), 1_500)
         assertEquals("from the MP3 file", 2_502_000, onset(2_502_000), 1_500)
         assertEquals("quiet before", true, sound.none { (us, level) -> us < 990_000 && level > 300 })
+    }
+
+    @Test
+    fun detachedSoundStaysAndCanBeMoved() {
+        val p = project(320, 180, FrameRate(30, 1))
+        val video = p.put("counter.mp4", 0)
+        val sound = p.apply(Command.DetachSound(video))!!
+        fun onset() = loudness(p.export()).first { (_, level) -> level > 3_000 }.first
+        assertEquals("where it was", 1_000_000, onset(), 1_500)
+        p.apply(Command.MoveClip(sound, p.state.value.trackOf(sound)!!.id, 24_000))
+        assertEquals("half a second later, and nothing left in the video", 1_500_000, onset(), 1_500)
+    }
+
+    @Test
+    fun picturesAreRotatedCroppedAndMirrored() {
+        val p = project(640, 360, FrameRate(24, 1))
+        // Upright it is 300 × 400, green with yellow in the top right, so 270 × 360 on the canvas.
+        val photo = p.put("photo.jpg", 0)
+        fun picture() = frames(p.export(), listOf(3)).single()
+        fun Bitmap.check(what: String, color: Int, x: Int, y: Int) {
+            val seen = getPixel(320 + x, 180 + y)
+            assertTrue("$what at $x, $y is ${Integer.toHexString(seen)}", near(color, seen))
+        }
+        val green = 0xFF008000.toInt()
+
+        // A quarter clockwise: the top right comes to lie at the bottom right.
+        p.apply(Command.SetPlacement(photo, Placement(rotation = 900), 0))
+        picture().run {
+            check("turned, bottom right", Color.YELLOW, 120, 70)
+            check("turned, top right", green, 120, -70)
+            check("turned, bottom left", green, -120, 70)
+            check("turned, above", Color.BLACK, 0, -160)
+        }
+        p.apply(Command.SetPlacement(photo, Placement(), 0))
+
+        p.apply(Command.SetMirror(photo, true))
+        picture().run {
+            check("mirrored, top left", Color.YELLOW, -70, -120)
+            check("mirrored, top right", green, 70, -120)
+        }
+        p.apply(Command.SetMirror(photo, false))
+
+        // Only the lower half is left, twice as wide as before in a canvas that has the room.
+        p.apply(Command.SetCrop(photo, Crop(top = 500)))
+        picture().run {
+            check("cropped, top right", green, 200, -120)
+            check("cropped, top left", green, -200, -120)
+            check("cropped, beside", Color.BLACK, 300, 0)
+        }
     }
 
     @Test

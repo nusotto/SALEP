@@ -1,5 +1,7 @@
 package app.salep.editor.ui
 
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
@@ -16,7 +18,9 @@ import app.salep.editor.ui.editor.FilmForm
 import app.salep.editor.ui.editor.Panel
 import app.salep.editor.ui.theme.SalepTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -66,9 +70,10 @@ class FilmTest : EditorBench() {
 
     private fun form() {
         film = FilmChoice()
-        val state = androidx.compose.runtime.mutableStateOf(film)
+        val state = mutableStateOf(film)
+        val project = view
         compose.setContent {
-            SalepTheme { FilmForm(session.state.value, state.value, { state.value = it; film = it }, {}, {}) }
+            SalepTheme { FilmForm(project, state.value, { state.value = it; film = it }, {}, {}) }
         }
     }
 
@@ -121,10 +126,10 @@ class FilmTest : EditorBench() {
     fun `the size of the file is told beforehand`() {
         insert(media(Kind.Video))
         form()
-        fun told() = compose.onNodeWithTag("film size").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].joinToString()
+        fun told() = compose.onNodeWithTag("film size").fetchSemanticsNode().config[SemanticsProperties.Text].joinToString()
         val usual = told()
-        assertEquals(true, usual.contains("MB"))
+        assertTrue(usual, "MB" in usual)
         pick("Düşük")
-        assertEquals(false, told() == usual)
+        assertNotEquals(usual, told())
     }
 }
