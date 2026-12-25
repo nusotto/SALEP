@@ -6,6 +6,8 @@ import app.salep.editor.core.FrameRate
 import app.salep.editor.core.TextStyle
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -33,7 +35,7 @@ class ProjectStoreTest {
         store.write("new", project("Yeni 🎬"))
         File(folder.root, "old.salep").setLastModified(1000)
         val (first, second) = store.list()
-        assertEquals("Yeni 🎬", first.name)
+        assertEquals("Yeni 🎬", (first as ProjectSummary).name)
         assertEquals(ProjectSummary("old", "Eski", 1080, 1920, FrameRate(30_000, 1001), 90), second)
         assertEquals(project("Eski"), store.read("old"))
         store.delete("new")
@@ -52,12 +54,34 @@ class ProjectStoreTest {
     }
 
     @Test
-    fun `a damaged file neither shows up nor disappears`() {
+    fun `a damaged file is listed as one and stays as it is`() {
         val store = ProjectStore(folder.root)
-        store.write("good", project("İyi"))
         store.write("bad", "{ half a fi")
-        assertEquals(listOf("good"), store.list().map { it.id })
+        store.write("other", "{\"notes\":[]}")
+        store.write("good", project("İyi"))
+        for ((i, id) in listOf("other", "bad", "good").withIndex()) File(folder.root, "$id.salep").setLastModified(1000L * (i + 1))
+        val (good, bad, other) = store.list()
+        assertEquals("İyi", (good as ProjectSummary).name)
+        assertEquals(listOf(DamagedProject("bad"), DamagedProject("other")), listOf(bad, other))
         assertEquals("{ half a fi", store.read("bad"))
+    }
+
+    @Test
+    fun `looking at the list while a project is written loses nothing`() {
+        val store = ProjectStore(folder.root)
+        store.write("a", project("0"))
+        val done = AtomicBoolean()
+        val looking = thread { while (!done.get()) store.list() }
+        try {
+            for (i in 1..200) {
+                val text = project("$i")
+                store.write("a", text)
+                assertEquals(text, store.read("a"))
+            }
+        } finally {
+            done.set(true)
+            looking.join()
+        }
     }
 
     @Test
@@ -77,7 +101,7 @@ class ProjectStoreTest {
         store.write("a", project("Asıl"))
         val copy = store.copy("a", "Asıl (kopya)")
         store.delete("a")
-        assertEquals(listOf(copy to "Asıl (kopya)"), store.list().map { it.id to it.name })
+        assertEquals(listOf(copy to "Asıl (kopya)"), store.list().map { it.id to (it as ProjectSummary).name })
         assertEquals(project("Asıl (kopya)"), store.read(copy))
         store.write("bad", "{ half a fi")
         assertThrows(IOException::class.java) { store.rename("bad", "x") }

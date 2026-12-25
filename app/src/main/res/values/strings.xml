@@ -12,6 +12,8 @@
     <string name="new_project">New project</string>
     <string name="project_name">Project %1$d</string>
     <string name="project_details">%1$d × %2$d, %3$s fps, %4$s</string>
+    <string name="project_damaged">Unreadable project</string>
+    <string name="project_damaged_details">Its file is damaged. It stays on this device until you delete it.</string>
     <string name="delete_project">Delete %1$s</string>
     <string name="delete_project_body">The project is removed from this device. Your videos, pictures and sounds stay where they are.</string>
     <string name="open_too_new">This project was made with a newer version of SALEP. Update the app to open it.</string>

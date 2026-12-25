@@ -43,6 +43,11 @@ import app.salep.editor.ui.editor.EditorViewModel
 import app.salep.editor.ui.editor.Panel
 import java.io.IOException
 import java.time.Duration
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -753,7 +758,52 @@ class EditorScreenTest : EditorBench() {
         assertNull(saved)
         compose.onNodeWithContentDescription("Metin ekle").performClick()
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+        settle { saved != null }
         assertTrue(saved!!.contains("\"tracks\":[{"))
+    }
+
+    /** Waits for what happens on another thread. */
+    private fun settle(done: () -> Boolean) {
+        val end = System.nanoTime() + 10_000_000_000
+        while (!done()) {
+            check(System.nanoTime() < end) { "It never came" }
+            Thread.sleep(5)
+            compose.waitForIdle()
+        }
+    }
+
+    @Test
+    fun `saving does not hold up the screen`() {
+        val by = AtomicReference<Thread>()
+        show(save = { by.set(Thread.currentThread()) })
+        compose.onNodeWithContentDescription("Metin ekle").performClick()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+        settle { by.get() != null }
+        assertNotEquals(Looper.getMainLooper().thread, by.get())
+    }
+
+    @Test
+    fun `a slow save never puts back what was there before a later one`() {
+        val (begun, go) = CountDownLatch(1) to CountDownLatch(1)
+        val written = Collections.synchronizedList(mutableListOf<String>())
+        show(save = {
+            if (begun.count > 0) {
+                begun.countDown()
+                go.await(5, TimeUnit.SECONDS)
+            }
+            written += it
+        })
+        compose.onNodeWithContentDescription("Metin ekle").performClick()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+        assertTrue(begun.await(10, TimeUnit.SECONDS))
+        compose.runOnIdle { vm.addText("Sonraki") }
+        thread {
+            Thread.sleep(200)
+            go.countDown()
+        }
+        assertTrue(compose.runOnIdle { vm.pauseAndSave() })
+        settle { written.size == 2 }
+        assertTrue(written.last().contains("Sonraki"))
     }
 
     @Test
@@ -762,6 +812,7 @@ class EditorScreenTest : EditorBench() {
         show(save = { if (full) throw IOException("No space left on device") else saved = it })
         compose.onNodeWithContentDescription("Metin ekle").performClick()
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+        settle { vm.notice != null }
         // Also while the title is being typed.
         compose.onNodeWithTag("text field").assertExists()
         compose.onNodeWithText("Proje kaydedilemedi", substring = true).assertIsDisplayed()

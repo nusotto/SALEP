@@ -53,6 +53,7 @@ object Icons {
     val Sticker = line("M13 21a9 9 0 1 1 8-8zM13 21v-4a4 4 0 0 1 4-4h4M9 10v.5M15 10v.5")
     val Crop = line("M7 3v14h14M3 7h14v14")
     val Wave = line("M4 10v4M8 7v10M12 4v16M16 8v8M20 10v4")
+    val Damaged = line("M12 4.500L3.500 19h17zM12 10v4.500M12 16.800v.2")
 
     private fun line(path: String) = icon(path, filled = false)
 

@@ -44,10 +44,12 @@ import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.sin
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Something to tell the person, with an optional name to fill in. */
 data class Notice(@param:StringRes val text: Int, val name: String = "")
@@ -57,7 +59,7 @@ class EditorViewModel(
     val session: EditorSession,
     private val engine: PreviewEngine,
     private val library: MediaLibrary,
-    /** Writes the project, or throws an [IOException]. */
+    /** Writes the project, or throws an [IOException]. Called from any thread, once at a time. */
     private val save: (String) -> Unit,
 ) : ViewModel() {
     val state: StateFlow<ProjectView> = session.state
@@ -96,7 +98,13 @@ class EditorViewModel(
 
     private val view get() = state.value
     private var saveJob: Job? = null
-    private var unsaved = false
+
+    /** Counts the changes. Those up to [written] are on the disk. */
+    private var changes = 0
+    @Volatile private var written = 0
+
+    /** Held by whoever writes. */
+    private val pen = Any()
 
     /** Whether the next change continues the gesture or edit in progress. */
     private var merging = false
@@ -658,28 +666,41 @@ class EditorViewModel(
             moveTo(playhead)
             if (playhead != before) engine.seek(playhead)
         }
-        unsaved = true
+        changes++
         saveJob?.cancel()
         saveJob = viewModelScope.launch {
             delay(SAVE_DELAY_MS)
-            writeNow()
+            val (text, change) = session.save() to changes
+            try {
+                // A disk can take its time, and the screen has none to spare.
+                withContext(Dispatchers.IO) { write(text, change) }
+            } catch (_: IOException) {
+                notice = Notice(R.string.save_failed)
+            }
         }
     }
 
     /**
      * Returns whether everything is on the disk now. What could not be written is tried again
-     * after the next edit and when leaving.
+     * after the next edit and when leaving. Waits for the disk, as there may be no later.
      */
     private fun writeNow(): Boolean {
-        if (!unsaved) return true
+        if (written == changes) return true
         try {
-            save(session.save())
+            write(session.save(), changes)
         } catch (_: IOException) {
             notice = Notice(R.string.save_failed)
             return false
         }
-        unsaved = false
         return true
+    }
+
+    /** Writes the project as of [change], one at a time and never over a later one. From any thread. */
+    private fun write(text: String, change: Int) = synchronized(pen) {
+        if (change > written) {
+            save(text)
+            written = change
+        }
     }
 
     private suspend fun checkFiles() {

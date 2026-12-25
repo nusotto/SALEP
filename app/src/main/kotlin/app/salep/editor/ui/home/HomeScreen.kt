@@ -1,5 +1,6 @@
 package app.salep.editor.ui.home
 
+import android.text.format.DateUtils
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -39,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -46,6 +48,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import app.salep.editor.R
+import app.salep.editor.core.SAMPLE_RATE
+import app.salep.editor.data.DamagedProject
+import app.salep.editor.data.ProjectEntry
 import app.salep.editor.data.ProjectSummary
 import app.salep.editor.ui.label
 import app.salep.editor.ui.theme.Icons
@@ -53,15 +58,15 @@ import app.salep.editor.ui.theme.Palette
 
 @Composable
 fun HomeScreen(
-    projects: List<ProjectSummary>,
+    projects: List<ProjectEntry>,
     onNew: () -> Unit,
-    onOpen: (ProjectSummary) -> Unit,
+    onOpen: (ProjectEntry) -> Unit,
     onRename: (ProjectSummary, String) -> Unit,
     onCopy: (ProjectSummary) -> Unit,
-    onDelete: (ProjectSummary) -> Unit,
+    onDelete: (ProjectEntry) -> Unit,
 ) {
     var renaming by remember { mutableStateOf<ProjectSummary?>(null) }
-    var deleting by remember { mutableStateOf<ProjectSummary?>(null) }
+    var deleting by remember { mutableStateOf<ProjectEntry?>(null) }
     Column(
         Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -78,10 +83,13 @@ fun HomeScreen(
         } else {
             LazyColumn(Modifier.weight(1f).widthIn(max = 640.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
                 items(projects, key = { it.id }) { project ->
-                    ProjectRow(
-                        project, onOpen = { onOpen(project) },
-                        onRename = { renaming = project }, onCopy = { onCopy(project) }, onDelete = { deleting = project },
-                    )
+                    when (project) {
+                        is ProjectSummary -> ProjectRow(
+                            project, onOpen = { onOpen(project) },
+                            onRename = { renaming = project }, onCopy = { onCopy(project) }, onDelete = { deleting = project },
+                        )
+                        is DamagedProject -> DamagedRow(onOpen = { onOpen(project) }, onDelete = { deleting = project })
+                    }
                     HorizontalDivider(Modifier.padding(start = 92.dp), color = Palette.Line)
                 }
             }
@@ -98,7 +106,10 @@ fun HomeScreen(
     deleting?.let { project ->
         AlertDialog(
             onDismissRequest = { deleting = null },
-            title = { Text(stringResource(R.string.delete_project, project.name)) },
+            title = {
+                val name = if (project is ProjectSummary) project.name else stringResource(R.string.project_damaged)
+                Text(stringResource(R.string.delete_project, name))
+            },
             text = { Text(stringResource(R.string.delete_project_body)) },
             confirmButton = {
                 TextButton({ onDelete(project); deleting = null }) {
@@ -136,28 +147,43 @@ private fun RenameDialog(name: String, onDismiss: () -> Unit, onRename: (String)
 
 @Composable
 private fun ProjectRow(project: ProjectSummary, onOpen: () -> Unit, onRename: () -> Unit, onCopy: () -> Unit, onDelete: () -> Unit) {
+    // Without the frames, which next to minutes and seconds look like seconds themselves.
+    val length = DateUtils.formatElapsedTime(project.rate.frameToSample(project.durationFrames) / SAMPLE_RATE)
+    EntryRow(
+        project.name,
+        stringResource(R.string.project_details, project.width, project.height, project.rate.label(), length),
+        Palette.Dim, onOpen,
+        listOf(R.string.rename to onRename, R.string.copy to onCopy, R.string.delete to onDelete),
+    ) { CanvasShape(project.width, project.height, Modifier.fillMaxSize()) }
+}
+
+/** In the place of a project that cannot be read, which would otherwise be gone without a word. */
+@Composable
+private fun DamagedRow(onOpen: () -> Unit, onDelete: () -> Unit) = EntryRow(
+    stringResource(R.string.project_damaged), stringResource(R.string.project_damaged_details),
+    Palette.Warning, onOpen, listOf(R.string.delete to onDelete),
+) { Icon(Icons.Damaged, null, Modifier.size(28.dp), tint = Palette.Warning) }
+
+@Composable
+private fun EntryRow(
+    name: String, details: String, detailsColor: Color, onOpen: () -> Unit, actions: List<Pair<Int, () -> Unit>>,
+    picture: @Composable () -> Unit,
+) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CanvasShape(project.width, project.height, Modifier.size(56.dp, 44.dp))
+        Box(Modifier.size(56.dp, 44.dp), contentAlignment = Alignment.Center) { picture() }
         Column(Modifier.weight(1f)) {
-            Text(project.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(
-                stringResource(
-                    R.string.project_details,
-                    project.width, project.height, project.rate.label(), project.rate.timecode(project.durationFrames),
-                ),
-                color = Palette.Dim,
-                style = MaterialTheme.typography.bodyMedium,
-            )
+            Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(details, color = detailsColor, style = MaterialTheme.typography.bodyMedium)
         }
         Box {
             var open by remember { mutableStateOf(false) }
-            IconButton({ open = true }) { Icon(Icons.More, stringResource(R.string.project_menu, project.name), tint = Palette.Dim) }
+            IconButton({ open = true }) { Icon(Icons.More, stringResource(R.string.project_menu, name), tint = Palette.Dim) }
             DropdownMenu(open, onDismissRequest = { open = false }, containerColor = Palette.Raised) {
-                for ((text, action) in listOf(R.string.rename to onRename, R.string.copy to onCopy, R.string.delete to onDelete)) {
+                for ((text, action) in actions) {
                     DropdownMenuItem(text = { Text(stringResource(text)) }, onClick = { open = false; action() })
                 }
             }

@@ -15,6 +15,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import app.salep.editor.core.EditorSession
 import app.salep.editor.core.ProjectLoadException
+import app.salep.editor.data.ProjectEntry
 import app.salep.editor.data.ProjectStore
 import app.salep.editor.data.ProjectSummary
 import app.salep.editor.media.DeviceLibrary
@@ -45,7 +46,7 @@ class AppModel @JvmOverloads constructor(
     /** Holds the open editor, so that closing it frees its decoders right away. */
     private val open = ViewModelStore()
 
-    var projects by mutableStateOf<List<ProjectSummary>?>(null)
+    var projects by mutableStateOf<List<ProjectEntry>?>(null)
         private set
     var creating by mutableStateOf(false)
     var editor by mutableStateOf<EditorViewModel?>(null)
@@ -127,7 +128,7 @@ class AppModel @JvmOverloads constructor(
         refresh()
     }
 
-    fun delete(project: ProjectSummary) {
+    fun delete(project: ProjectEntry) {
         store.delete(project.id)
         refresh()
         releaseFiles()

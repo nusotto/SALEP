@@ -14,11 +14,13 @@ import androidx.lifecycle.SavedStateHandle
 import app.salep.editor.core.EditorSession
 import app.salep.editor.core.FrameRate
 import app.salep.editor.data.ProjectStore
+import app.salep.editor.data.ProjectSummary
 import app.salep.editor.ui.StillEngine
 import app.salep.editor.ui.home.NewProject
 import app.salep.editor.ui.theme.SalepTheme
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Rule
@@ -107,7 +109,7 @@ class AppTest {
         compose.waitForIdle()
     }
 
-    private fun names() = ProjectStore(folder).list().map { it.name }.toSet()
+    private fun names() = ProjectStore(folder).list().map { (it as ProjectSummary).name }.toSet()
 
     @Test
     fun `a project gets another name`() {
@@ -119,7 +121,7 @@ class AppTest {
         compose.onNodeWithText("Kaydet").performClick()
         compose.waitForIdle()
         assertEquals(setOf("Boğaz turu", "Öteki"), names())
-        settle { model.projects!!.any { it.name == "Boğaz turu" } }
+        settle { model.projects!!.any { (it as ProjectSummary).name == "Boğaz turu" } }
     }
 
     @Test
@@ -137,6 +139,31 @@ class AppTest {
         compose.onNodeWithText("Sil").performClick()
         compose.waitForIdle()
         assertEquals(emptySet<String>(), names())
+    }
+
+    @Test
+    fun `a damaged project says so and stays until it is deleted`() {
+        folder.mkdirs()
+        val file = File(folder, "bad.salep").apply { writeText("{ half a fi") }
+        model = AppModel(app, SavedStateHandle(), newEngine = { StillEngine() })
+        compose.setContent { SalepTheme { App(model) } }
+        settle { model.projects != null }
+
+        compose.onNodeWithText("Okunamayan proje").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Bu proje dosyası bozuk, açılamıyor.").assertIsDisplayed()
+        compose.onNodeWithText("Bitti").performClick()
+        assertNull(model.editor)
+
+        // There is no name to change and nothing to copy.
+        compose.onNodeWithContentDescription("Okunamayan proje: seçenekler").performClick()
+        compose.onNodeWithText("Yeniden adlandır").assertDoesNotExist()
+        compose.onNodeWithText("Kopyala").assertDoesNotExist()
+        compose.onNodeWithText("Sil").performClick()
+        assertEquals("{ half a fi", file.readText())
+        compose.onNodeWithText("Sil").performClick()
+        compose.waitForIdle()
+        assertFalse(file.exists())
+        settle { model.projects!!.isEmpty() }
     }
 
     @Test
