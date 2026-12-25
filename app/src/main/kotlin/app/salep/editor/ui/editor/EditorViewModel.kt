@@ -19,8 +19,13 @@ import app.salep.editor.core.CanvasBox
 import app.salep.editor.core.ClipView
 import app.salep.editor.core.Command
 import app.salep.editor.core.Crop
+import app.salep.editor.core.Cycle
+import app.salep.editor.core.CycleKind
 import app.salep.editor.core.EditException
 import app.salep.editor.core.EditorSession
+import app.salep.editor.core.Motion
+import app.salep.editor.core.Move
+import app.salep.editor.core.MoveKind
 import app.salep.editor.core.Placement
 import app.salep.editor.core.ProjectView
 import app.salep.editor.core.SAMPLE_RATE
@@ -289,6 +294,11 @@ class EditorViewModel(
         merging = true
     }
 
+    /** Puts a sticker on the picture at the playhead. */
+    fun addSticker(sticker: String) {
+        run(Command.InsertText(TextStyle(sticker, size = STICKER_SIZE), null, timeline.originSample))?.let(::select)
+    }
+
     /** Blank text is not sent: the clip keeps its last words until there are new ones. */
     fun setText(style: TextStyle) {
         if (style.text.isNotBlank()) merge(Command.SetText(selected, style))
@@ -299,6 +309,80 @@ class EditorViewModel(
         val rate = view.rate
         val end = rate.frameToSample(rate.sampleToFrame(clip.endSample) + frames)
         merge(Command.TrimEnd(clip.id, end))
+    }
+
+    // --- Coming, going and moving about ---
+
+    private fun setMotion(edit: Motion.() -> Motion) {
+        val clip = selectedClip ?: return
+        val motion = clip.motion.edit()
+        if (motion != clip.motion) run(Command.SetMotion(clip.id, motion))
+    }
+
+    /** Lets the clip come or go in some way, or not at all, and shows what that looks like. */
+    fun setMove(part: Part, kind: MoveKind?) {
+        setMotion {
+            val now = if (part == Part.Enter) enter else leave
+            val chosen = now?.takeIf { it.len != usualLength(it.kind) }?.len
+            val next = if (kind == now?.kind) now else kind?.let { Move(it, chosen ?: usualLength(it)) }
+            if (part == Part.Enter) copy(enter = next) else copy(leave = next)
+        }
+        playMotion(part)
+    }
+
+    fun setCycle(kind: CycleKind?) {
+        setMotion { if (kind == cycle?.kind) this else copy(cycle = kind?.let { Cycle(it, usualLength(it)) }) }
+        playMotion(Part.Cycle)
+    }
+
+    private fun usualLength(kind: MoveKind): Long {
+        val letters = selectedClip?.style?.text?.length ?: 0
+        val samples = if (kind == MoveKind.Type) (letters * SAMPLE_RATE / 15).coerceIn(SAMPLE_RATE / 2, 3 * SAMPLE_RATE) else SAMPLE_RATE / 2
+        return view.rate.sampleToFrame(samples)
+    }
+
+    private fun usualLength(kind: CycleKind) = view.rate.sampleToFrame(
+        when (kind) {
+            CycleKind.Shake -> SAMPLE_RATE / 2
+            CycleKind.Pulse, CycleKind.Swing, CycleKind.Blink -> SAMPLE_RATE
+            CycleKind.Float -> 2 * SAMPLE_RATE
+            CycleKind.Turn -> 4 * SAMPLE_RATE
+        },
+    )
+
+    /** Changes how many frames it takes, all in one step until [finishMotion]. */
+    fun stretchMotion(part: Part, len: Long) {
+        val clip = selectedClip ?: return
+        val now = clip.motion
+        if (now.len(part) == null || now.len(part) == len) return
+        val next = when (part) {
+            Part.Enter -> now.copy(enter = now.enter?.copy(len = len))
+            Part.Leave -> now.copy(leave = now.leave?.copy(len = len))
+            Part.Cycle -> now.copy(cycle = now.cycle?.copy(len = len))
+        }
+        merge(Command.SetMotion(clip.id, next))
+    }
+
+    fun finishMotion(part: Part) {
+        settle()
+        playMotion(part)
+    }
+
+    /** Plays the part of the clip in which something moves, and stops while the clip is still there. */
+    private fun playMotion(part: Part) {
+        val clip = selectedClip ?: return
+        val len = clip.motion.len(part) ?: return
+        val rate = view.rate
+        val (start, end) = rate.sampleToFrame(clip.startSample) to rate.sampleToFrame(clip.endSample)
+        val around = rate.sampleToFrame(SAMPLE_RATE / 2)
+        val (from, to) = when (part) {
+            Part.Enter -> start to start + len + around
+            Part.Leave -> end - len - around to end
+            Part.Cycle -> (if (playhead >= start && playhead + len < end) playhead else start).let { it to it + maxOf(len, 2 * around) }
+        }
+        seek(from.coerceAtLeast(start))
+        play()
+        stopAt = to.coerceAtMost(end - 1)
     }
 
     // --- Transitions ---
@@ -596,5 +680,8 @@ class EditorViewModel(
         const val NONE = -1
         private const val SAVE_DELAY_MS = 500L
         private const val STILL_HEIGHT = 720
+
+        /** In thousandths of the canvas height. */
+        private const val STICKER_SIZE = 250
     }
 }

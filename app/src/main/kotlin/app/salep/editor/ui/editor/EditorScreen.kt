@@ -107,17 +107,19 @@ private fun Workbench(vm: EditorViewModel, view: ProjectView, modifier: Modifier
     val cut = view.clip(vm.editedCut)?.cut
     val panel = vm.panel
     Column(modifier) {
-        if (panel != null && clip != null && panel.fits(view, clip)) {
+        if (panel != null && panel.fits(view, clip)) {
             val space = Modifier.weight(1f)
             when (panel) {
-                Panel.Text -> TextPanel(vm, view, clip, clip.style!!, space)
-                Panel.Speed -> SpeedPanel(vm, view, clip, space)
-                Panel.Sound -> SoundPanel(vm, clip, space)
+                Panel.Text -> TextPanel(vm, view, clip!!, clip.style!!, space)
+                Panel.Speed -> SpeedPanel(vm, view, clip!!, space)
+                Panel.Sound -> SoundPanel(vm, clip!!, space)
                 Panel.Place -> {
                     Overview(vm, view)
-                    PlacePanel(vm, view, clip, space)
+                    PlacePanel(vm, view, clip!!, space)
                 }
-                Panel.Crop -> CropPanel(vm, clip, view.asset(clip.asset)!!, space)
+                Panel.Motion -> MotionPanel(vm, view, clip!!, space)
+                Panel.Crop -> CropPanel(vm, clip!!, view.asset(clip.asset)!!, space)
+                Panel.Stickers -> StickerPanel(vm, space)
             }
             NoticeStrip(vm)
         } else if (cut != null) {
@@ -213,6 +215,7 @@ private fun Toolbar(vm: EditorViewModel, view: ProjectView) {
             Tool(Icons.Sound, R.string.add_sound_short, R.string.add_sound) { pickMedia.launch(arrayOf("audio/*")) }
             val text = stringResource(R.string.new_text)
             Tool(Icons.Text, R.string.add_text_short, R.string.add_text) { vm.addText(text) }
+            Tool(Icons.Sticker, R.string.sticker, R.string.add_sticker) { vm.open(Panel.Stickers) }
             AddTrack(vm)
         } else {
             if (clip.style != null) Tool(Icons.Pencil, R.string.edit_text_short, R.string.edit_text) { vm.open(Panel.Text) }
@@ -222,6 +225,7 @@ private fun Toolbar(vm: EditorViewModel, view: ProjectView) {
             if (view.hasSound(clip)) Tool(Icons.Speaker, R.string.sound, R.string.volume) { vm.open(Panel.Sound) }
             if (view.kindOf(clip) != Kind.Audio) {
                 Tool(Icons.Place, R.string.place, R.string.place) { vm.open(Panel.Place) }
+                Tool(Icons.Motion, R.string.motion, R.string.motion) { vm.open(Panel.Motion) }
                 val on = vm.isOnKey(clip)
                 Tool(if (on) Icons.KeyOn else Icons.Key, R.string.key, if (on) R.string.key_drop else R.string.key_put, onClick = vm::toggleKey)
             }

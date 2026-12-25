@@ -21,6 +21,10 @@ import kotlin.math.roundToInt
 /** Every GPU takes textures of this size. */
 private const val MAX_SIDE = 4096
 
+/** In letter heights. */
+private const val SHADOW_AWAY = 0.05f
+private const val SHADOW_BLUR = 0.08f
+
 /** Text, drawn with [detail] pixels side by side for each one of the canvas. Rust reads the fields. */
 internal class DrawnText(@JvmField val bitmap: Bitmap, @JvmField val detail: Float)
 
@@ -42,7 +46,7 @@ private class Written(style: TextStyle, canvasWidth: Int, canvasHeight: Int, let
         color = style.color.toInt()
         textSize = canvasHeight * style.size / 1000f
         typeface = Typeface.create(
-            Typeface.DEFAULT,
+            Fonts.find(style.font),
             when {
                 style.bold && style.italic -> Typeface.BOLD_ITALIC
                 style.bold -> Typeface.BOLD
@@ -115,6 +119,20 @@ internal fun paintText(
     }
     val padding = written.padding.roundToInt().toFloat()
     canvas.translate(padding, padding)
+    val paint = written.paint
+    val away = paint.textSize * SHADOW_AWAY
+    if (style.shadow ushr 24 != 0L) paint.setShadowLayer(paint.textSize * SHADOW_BLUR, away, away, style.shadow.toInt())
+    if (style.outline > 0) {
+        paint.style = Paint.Style.STROKE
+        paint.strokeJoin = Paint.Join.ROUND
+        // Half of it lies beneath the letters.
+        paint.strokeWidth = 2 * paint.textSize * style.outline / 1000
+        paint.color = style.outlineColor.toInt()
+        written.text.draw(canvas)
+        paint.style = Paint.Style.FILL
+        paint.color = style.color.toInt()
+        paint.clearShadowLayer()
+    }
     written.text.draw(canvas)
     return DrawnText(bitmap, detail)
 }

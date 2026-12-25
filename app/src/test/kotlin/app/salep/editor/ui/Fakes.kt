@@ -21,6 +21,12 @@ internal open class StillEngine : PreviewEngine {
     override fun release() = Unit
 }
 
+/** Tells where it was asked to play, and is at the end of it at once. */
+internal class Glimpse : StillEngine() {
+    val played = mutableListOf<Long>()
+    override fun play() { played += frame }
+}
+
 /** Stands in for the files on the device. */
 internal class Shelf(
     private val gone: Set<String> = emptySet(),

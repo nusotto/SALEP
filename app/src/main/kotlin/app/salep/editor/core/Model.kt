@@ -135,6 +135,13 @@ data class TextStyle(
     val bold: Boolean = false,
     val italic: Boolean = false,
     val align: Align = Align.Center,
+    /** The name of a built-in font; anything else is the device's own. */
+    val font: String = "",
+    /** How thick a line runs around the letters, in thousandths of their height. */
+    val outline: Int = 0,
+    val outlineColor: Long = 0,
+    /** None with an alpha of zero. */
+    val shadow: Long = 0,
 )
 
 /** Centre, scale and opacity in thousandths; [rotation] is clockwise, in tenths of a degree. */

@@ -22,6 +22,7 @@ import app.salep.editor.data.ProjectSummary
 import app.salep.editor.freeSession
 import app.salep.editor.media.MediaLibrary
 import app.salep.editor.media.PreviewEngine
+import app.salep.editor.media.Fonts
 import app.salep.editor.ui.editor.EditorScreen
 import app.salep.editor.ui.editor.EditorViewModel
 import app.salep.editor.ui.editor.Panel
@@ -76,6 +77,7 @@ class ScreenshotTest {
     }
 
     private fun editor(): EditorViewModel {
+        Fonts.open(compose.activity)
         val rate = FrameRate(30_000, 1001)
         val session = freeSession("Boğaz turu", 1920, 1080, rate)
         fun asset(kind: Kind, name: String, seconds: Int) = session.apply(
@@ -139,6 +141,30 @@ class ScreenshotTest {
             vm.select(vm.state.value.tracks.last().clips[0].id)
             vm.open(Panel.Text)
         }) { EditorScreen(vm, {}, {}) }
+    }
+
+    /** Further down, with a font, an outline and a shadow. */
+    @Test
+    @Config(qualifiers = "tr-w411dp-h1600dp-xhdpi")
+    fun editorTextWhole() {
+        val vm = editor()
+        val title = vm.state.value.tracks.last().clips[0]
+        val style = title.style!!.copy(font = "pacifico", color = 0xFFF6D34B, outline = 60, outlineColor = 0xFFE2543E, shadow = 0x99000000)
+        vm.run(Command.SetText(title.id, style))
+        shoot("editor-text-whole", act = { vm.seek(30); vm.select(title.id); vm.open(Panel.Text) }) { EditorScreen(vm, {}, {}) }
+    }
+
+    @Test
+    fun editorMotion() = panel("editor-motion", Panel.Motion, Kind.Text)
+
+    @Test
+    @Config(qualifiers = "tr-w360dp-h640dp-xhdpi")
+    fun editorMotionNarrow() = panel("editor-motion-narrow", Panel.Motion)
+
+    @Test
+    fun editorStickers() {
+        val vm = editor()
+        shoot("editor-stickers", act = { vm.seek(30); vm.open(Panel.Stickers) }) { EditorScreen(vm, {}, {}) }
     }
 
     /** Opens a panel for the first clip on the first track that holds [kind]. */

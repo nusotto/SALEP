@@ -60,16 +60,17 @@ import kotlinx.coroutines.delay
 
 /** What can take the place of the timeline. */
 enum class Panel {
-    Text, Speed, Sound, Place, Crop,
+    Text, Speed, Sound, Place, Motion, Crop, Stickers,
     ;
 
     /** Whether there is anything to set for [clip], or without one. */
-    fun fits(view: ProjectView, clip: ClipView?): Boolean = clip != null && when (this) {
+    fun fits(view: ProjectView, clip: ClipView?): Boolean = if (clip == null) this == Stickers else when (this) {
         Text -> clip.style != null
         Speed -> view.hasSpeed(clip)
         Sound -> view.hasSound(clip)
-        Place -> view.kindOf(clip) != Kind.Audio
+        Place, Motion -> view.kindOf(clip) != Kind.Audio
         Crop -> view.kindOf(clip).isPicture
+        Stickers -> false
     }
 }
 
@@ -136,9 +137,9 @@ internal fun ValueSlider(
 /** Choices of which one is in use, in as many rows as they need. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun Choices(content: @Composable () -> Unit) {
+internal fun Choices(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     FlowRow(
-        Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
     ) { content() }
 }
 
@@ -188,8 +189,8 @@ internal fun StepButton(icon: ImageVector, description: String, enabled: Boolean
 private const val STEP_MS = 60L
 
 @Composable
-internal fun Swatches(colors: List<Pair<Long, Int>>, current: Long, onPick: (Long) -> Unit) {
-    Choices {
+internal fun Swatches(colors: List<Pair<Long, Int>>, current: Long, modifier: Modifier = Modifier, onPick: (Long) -> Unit) {
+    Choices(modifier) {
         for ((color, name) in colors) {
             val on = color == current
             val spoken = stringResource(name)

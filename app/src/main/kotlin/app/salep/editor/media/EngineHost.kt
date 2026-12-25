@@ -9,6 +9,10 @@ import app.salep.editor.core.TextStyle
 internal class EngineHost(context: Context) {
     private val resolver = context.applicationContext.contentResolver
 
+    init {
+        Fonts.open(context)
+    }
+
     /** A new descriptor that the caller closes, or -1. Providers fail in many ways; all mean the same here. */
     fun openFd(uri: String): Int =
         runCatching { resolver.openFileDescriptor(Uri.parse(uri), "r")?.detachFd() }.getOrNull() ?: -1

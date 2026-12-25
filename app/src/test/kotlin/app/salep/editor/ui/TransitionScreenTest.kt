@@ -43,12 +43,6 @@ import org.robolectric.annotation.Config
 class TransitionScreenTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
-    /** Tells where it was asked to play, and is at the end of it at once. */
-    private class Glimpse : StillEngine() {
-        val played = mutableListOf<Long>()
-        override fun play() { played += frame }
-    }
-
     private val rate = FrameRate(30, 1)
     private val engine = Glimpse()
     private val session = freeSession("Deneme", 1920, 1080, rate)
