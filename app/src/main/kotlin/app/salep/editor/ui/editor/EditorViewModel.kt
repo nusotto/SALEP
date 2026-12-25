@@ -20,6 +20,7 @@ import app.salep.editor.core.Kind
 import app.salep.editor.core.Placement
 import app.salep.editor.core.ProjectView
 import app.salep.editor.core.SAMPLE_RATE
+import app.salep.editor.core.Sound
 import app.salep.editor.core.TextStyle
 import app.salep.editor.core.TrackFlag
 import app.salep.editor.core.Transition
@@ -58,7 +59,8 @@ class EditorViewModel(
         private set
     var selected by mutableIntStateOf(NONE)
         private set
-    var editingText by mutableStateOf(false)
+    /** What to set for the selected clip, in place of the timeline. */
+    var panel by mutableStateOf<Panel?>(null)
         private set
     /** Counts how often undo or redo brought back another state, which text fields then show. */
     var restored by mutableIntStateOf(0)
@@ -75,7 +77,7 @@ class EditorViewModel(
     private var saveJob: Job? = null
     private var unsaved = false
 
-    /** Whether the next change continues the gesture or text edit in progress. */
+    /** Whether the next change continues the gesture or edit in progress. */
     private var merging = false
 
     /** Where playing ends early, when it is only for a look at a transition. */
@@ -169,7 +171,26 @@ class EditorViewModel(
 
     fun select(clip: Int) {
         selected = clip
-        if (clip == NONE) editingText = false
+        if (panel?.fits(view, selectedClip) == false) closePanel()
+    }
+
+    /** Opens [panel] for the selected clip. */
+    fun open(panel: Panel) {
+        if (view.trackOf(selected)?.locked == true) {
+            notice = Notice(R.string.error_locked)
+            return
+        }
+        this.panel = panel
+        settle()
+    }
+
+    fun closePanel() {
+        panel = null
+    }
+
+    /** The finger is gone: the next change is a step of its own. */
+    fun settle() {
+        merging = false
     }
 
     fun dismissNotice() {
@@ -205,7 +226,20 @@ class EditorViewModel(
         changed()
     }
 
-    fun toggleQuantize() = run(Command.SetQuantize(!view.quantize))
+    /** Like [run], but joins what came before it until things [settle]. */
+    private fun merge(command: Command) {
+        if (run(command, merging) != null) merging = true
+    }
+
+    fun toggleQuantize() {
+        run(Command.SetQuantize(!view.quantize))
+        notice = Notice(if (view.quantize) R.string.quantize_on else R.string.quantize_off)
+    }
+
+    fun toggleMagnet() {
+        run(Command.SetMagnet(!view.magnet))
+        notice = Notice(if (view.magnet) R.string.magnet_on else R.string.magnet_off)
+    }
 
     fun setTrack(track: Int, flag: TrackFlag, on: Boolean) = run(Command.SetTrack(track, flag, on))
 
@@ -219,32 +253,41 @@ class EditorViewModel(
         run(Command.DeleteClip(selected))
     }
 
+    fun duplicate() {
+        run(Command.Duplicate(selected))?.let(::select)
+    }
+
+    /** Holds the picture at the playhead for a while. */
+    fun freeze() {
+        run(Command.Freeze(selected, timeline.originSample))?.let(::select)
+    }
+
+    fun detachSound() {
+        run(Command.DetachSound(selected))?.let(::select)
+    }
+
+    fun setSpeed(speed: Int) = run(Command.SetSpeed(selected, speed))
+
+    fun setSound(sound: Sound) = merge(Command.SetSound(selected, sound))
+
     fun addText(text: String) {
         val clip = run(Command.InsertText(TextStyle(text), null, timeline.originSample)) ?: return
         select(clip)
-        editingText = true
+        open(Panel.Text)
+        // What is typed now belongs to the new text.
         merging = true
-    }
-
-    fun editText() {
-        editingText = true
-        merging = false
-    }
-
-    fun closeText() {
-        editingText = false
     }
 
     /** Blank text is not sent: the clip keeps its last words until there are new ones. */
     fun setText(style: TextStyle) {
-        if (style.text.isNotBlank() && run(Command.SetText(selected, style), merging) != null) merging = true
+        if (style.text.isNotBlank()) merge(Command.SetText(selected, style))
     }
 
     fun changeLength(frames: Long) {
         val clip = selectedClip ?: return
         val rate = view.rate
         val end = rate.frameToSample(rate.sampleToFrame(clip.endSample) + frames)
-        if (run(Command.TrimEnd(clip.id, end), merging) != null) merging = true
+        merge(Command.TrimEnd(clip.id, end))
     }
 
     // --- Transitions ---
@@ -259,7 +302,7 @@ class EditorViewModel(
         select(NONE)
         seek(view.rate.sampleToFrame(at.startSample))
         editedCut = clip
-        merging = false
+        settle()
     }
 
     /** Opens the transitions for the end of the selected clip that is nearer to the playhead. */
@@ -288,11 +331,11 @@ class EditorViewModel(
     /** Changes how many frames the transition lasts, all in one step until [finishStretching]. */
     fun stretchTransition(len: Long) {
         val now = view.clip(editedCut)?.cut?.transition ?: return
-        if (len != now.len && run(Command.SetTransition(editedCut, Transition(now.kind, len)), merging) != null) merging = true
+        if (len != now.len) merge(Command.SetTransition(editedCut, Transition(now.kind, len)))
     }
 
     fun finishStretching() {
-        merging = false
+        settle()
         playTransition()
     }
 
@@ -314,8 +357,8 @@ class EditorViewModel(
         stopAt = rate.sampleToFrame(transition.endSample) + around
     }
 
-    /** Adds files one after another from the playhead on. */
-    fun addMedia(uris: List<Uri>) {
+    /** Adds files one after another from the playhead on, with [over] on a layer of their own. */
+    fun addMedia(uris: List<Uri>, over: Boolean = false) {
         viewModelScope.launch {
             var at = timeline.originSample
             for (uri in uris) {
@@ -325,7 +368,7 @@ class EditorViewModel(
                     continue
                 }
                 val id = run(Command.AddAsset(asset)) ?: continue
-                val clip = run(Command.InsertMedia(id, null, at), merge = true) ?: continue
+                val clip = run(Command.InsertMedia(id, null, at, over), merge = true) ?: continue
                 select(clip)
                 at = view.clip(clip)?.endSample ?: at
                 if (library.isFull()) notice = Notice(R.string.files_full)
@@ -400,7 +443,7 @@ class EditorViewModel(
             gestureX = 0f
             gestureY = 0f
             gestureScale = 1f
-            merging = false
+            settle()
         }
         gestureX += dx
         gestureY += dy
@@ -410,7 +453,7 @@ class EditorViewModel(
             y = from.y + (gestureY * 1000).roundToInt(),
             scale = (from.scale * gestureScale).roundToInt(),
         )
-        if (run(Command.SetPlacement(clip.id, placement, playhead), merging) != null) merging = true
+        merge(Command.SetPlacement(clip.id, placement, timeline.originSample))
     }
 
     fun finishPlacing() {
@@ -421,7 +464,7 @@ class EditorViewModel(
 
     private fun changed() {
         engine.setProject(session)
-        if (selectedClip == null) select(NONE)
+        select(if (selectedClip == null) NONE else selected)
         if (view.clip(editedCut)?.cut == null) closeCut()
         if (!playing) {
             val before = playhead

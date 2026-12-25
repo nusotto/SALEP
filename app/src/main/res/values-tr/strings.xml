@@ -36,7 +36,11 @@
     <string name="undo">Geri al</string>
     <string name="redo">Yinele</string>
     <string name="quantize">Karelere hizala</string>
-    <string name="quantize_short">Hizala</string>
+    <string name="quantize_on">Hizalama açık: sesler de karelere oturur.</string>
+    <string name="quantize_off">Hizalama kapalı: sesler karelerin arasına da yerleşebilir.</string>
+    <string name="magnet">Mıknatıs</string>
+    <string name="magnet_on">Mıknatıs açık: ana kanalda boşluk kalmaz, öteki klipler onunla kayar.</string>
+    <string name="magnet_off">Mıknatıs kapalı: her klip bıraktığın yerde kalır.</string>
     <string name="timeline_empty">Başlamak için video, görsel, ses ya da metin ekle.</string>
 
     <string name="export">Dışa aktar</string>
@@ -56,6 +60,8 @@
 
     <string name="add_media">Video veya görsel ekle</string>
     <string name="add_media_short">Video, görsel</string>
+    <string name="add_layer">Üst katmana video veya görsel ekle</string>
+    <string name="add_layer_short">Üst katman</string>
     <string name="add_sound">Ses ekle</string>
     <string name="add_sound_short">Ses</string>
     <string name="add_text">Metin ekle</string>
@@ -76,6 +82,10 @@
     <string name="edit_text">Metni düzenle</string>
     <string name="edit_text_short">Düzenle</string>
     <string name="delete_clip">Klibi sil</string>
+    <string name="duplicate">Çoğalt</string>
+    <string name="freeze">Dondur</string>
+    <string name="frozen">Donuk</string>
+    <string name="detach_sound">Sesi ayır</string>
 
     <string name="kind_video">Video</string>
     <string name="kind_image">Görsel</string>
@@ -90,6 +100,7 @@
     <string name="trim_end">Sonundan kırp</string>
 
     <string name="track_options">%1$s kanalının seçenekleri</string>
+    <string name="track_options_main">%1$s kanalının seçenekleri, ana kanal</string>
     <string name="track_move">%1$s kanalını sıralamak için sürükle</string>
     <string name="track_visible">%1$s kanalını göster</string>
     <string name="track_locked">%1$s kanalını kilitle</string>
@@ -122,6 +133,16 @@
     <string name="color_green">Yeşil</string>
     <string name="color_blue">Mavi</string>
     <string name="color_shade">Yarı saydam siyah</string>
+
+    <string name="speed">Hız</string>
+    <string name="speed_of_clip">Klibin hızı</string>
+    <string name="speed_and_pitch">Sesin perdesi hızla değişmez.</string>
+    <string name="sound">Ses</string>
+    <string name="volume">Ses düzeyi</string>
+    <string name="fade_in">Açılma süresi</string>
+    <string name="fade_out">Kısılma süresi</string>
+    <string name="percent">%%%1$d</string>
+    <string name="seconds">%1$s s</string>
 
     <string name="transition">Geçiş</string>
     <string name="transition_add">Geçiş ekle, %1$s</string>

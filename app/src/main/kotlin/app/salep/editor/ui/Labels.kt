@@ -12,8 +12,10 @@ import java.text.DecimalFormatSymbols
 import java.util.Locale
 
 /** 30000/1001 reads "29.97", 24000/1001 reads "23.976". */
-fun FrameRate.label(locale: Locale = Locale.getDefault()): String {
-    val thousandths = (num * 1000L + den / 2) / den
+fun FrameRate.label(locale: Locale = Locale.getDefault()): String = decimal((num * 1000L + den / 2) / den, locale)
+
+/** Thousandths as they are written here, with no more figures than it takes. */
+fun decimal(thousandths: Long, locale: Locale = Locale.getDefault()): String {
     val fraction = (thousandths % 1000).toString().padStart(3, '0').trimEnd('0')
     val whole = (thousandths / 1000).toString()
     return if (fraction.isEmpty()) whole else whole + DecimalFormatSymbols.getInstance(locale).decimalSeparator + fraction

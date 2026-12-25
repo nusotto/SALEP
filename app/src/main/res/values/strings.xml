@@ -38,7 +38,11 @@
     <string name="undo">Undo</string>
     <string name="redo">Redo</string>
     <string name="quantize">Quantize to frames</string>
-    <string name="quantize_short">Quantize</string>
+    <string name="quantize_on">Quantize is on: sounds hold on to frames too.</string>
+    <string name="quantize_off">Quantize is off: sounds can go between frames.</string>
+    <string name="magnet">Magnet</string>
+    <string name="magnet_on">The magnet is on: the main track has no gaps, and the other clips move along with it.</string>
+    <string name="magnet_off">The magnet is off: every clip stays where you leave it.</string>
     <string name="timeline_empty">Add a video, picture, sound or title to begin.</string>
 
     <string name="export">Export</string>
@@ -58,6 +62,8 @@
 
     <string name="add_media">Add video or picture</string>
     <string name="add_media_short">Video, picture</string>
+    <string name="add_layer">Add video or picture on a layer above</string>
+    <string name="add_layer_short">Layer</string>
     <string name="add_sound">Add sound</string>
     <string name="add_sound_short">Sound</string>
     <string name="add_text">Add title</string>
@@ -78,6 +84,10 @@
     <string name="edit_text">Edit title</string>
     <string name="edit_text_short">Edit</string>
     <string name="delete_clip">Delete clip</string>
+    <string name="duplicate">Duplicate</string>
+    <string name="freeze">Freeze</string>
+    <string name="frozen">Still</string>
+    <string name="detach_sound">Detach sound</string>
 
     <string name="kind_video">Video</string>
     <string name="kind_image">Picture</string>
@@ -92,6 +102,7 @@
     <string name="trim_end">Trim end</string>
 
     <string name="track_options">Options for track %1$s</string>
+    <string name="track_options_main">Options of track %1$s, the main track</string>
     <string name="track_move">Drag to reorder track %1$s</string>
     <string name="track_visible">Show track %1$s</string>
     <string name="track_locked">Lock track %1$s</string>
@@ -124,6 +135,16 @@
     <string name="color_green">Green</string>
     <string name="color_blue">Blue</string>
     <string name="color_shade">Half-transparent black</string>
+
+    <string name="speed">Speed</string>
+    <string name="speed_of_clip">Speed of the clip</string>
+    <string name="speed_and_pitch">The pitch of the sound stays as it is.</string>
+    <string name="sound">Sound</string>
+    <string name="volume">Volume</string>
+    <string name="fade_in">Fade in</string>
+    <string name="fade_out">Fade out</string>
+    <string name="percent">%1$d%%</string>
+    <string name="seconds">%1$s s</string>
 
     <string name="transition">Transition</string>
     <string name="transition_add">Add transition, %1$s</string>

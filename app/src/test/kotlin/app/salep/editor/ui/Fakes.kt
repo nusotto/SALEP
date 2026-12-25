@@ -22,9 +22,13 @@ internal open class StillEngine : PreviewEngine {
 }
 
 /** Stands in for the files on the device. */
-internal class Shelf(private val gone: Set<String> = emptySet(), private val full: Boolean = false) : MediaLibrary {
+internal class Shelf(
+    private val gone: Set<String> = emptySet(),
+    private val full: Boolean = false,
+    private val kind: Kind = Kind.Audio,
+) : MediaLibrary {
     override suspend fun open(uri: Uri): Asset? =
-        if (uri.scheme == "content") Asset(kind = Kind.Audio, uri = "$uri", name = "a", durationUs = 1_000_000) else null
+        if (uri.scheme == "content") Asset(kind = kind, uri = "$uri", name = "a", durationUs = 1_000_000) else null
     override suspend fun isFull() = full
     override suspend fun isMissing(asset: Asset) = asset.uri in gone
     override suspend fun nameOf(uri: Uri) = uri.toString()

@@ -79,7 +79,7 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit, onExport: (() -> Unit)
     LaunchedEffect(vm.playing) {
         while (vm.playing) withFrameNanos { vm.follow() }
     }
-    BackHandler(enabled = vm.editingText, onBack = vm::closeText)
+    BackHandler(enabled = vm.panel != null, onBack = vm::closePanel)
     BackHandler(enabled = vm.typingTime, onBack = vm::stopTypingTime)
     BackHandler(enabled = vm.editedCut != EditorViewModel.NONE, onBack = vm::closeCut)
 
@@ -110,11 +110,16 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit, onExport: (() -> Unit)
 @Composable
 private fun Workbench(vm: EditorViewModel, view: ProjectView, modifier: Modifier) {
     val clip = view.clip(vm.selected)
-    val style = clip?.style
     val cut = view.clip(vm.editedCut)?.cut
+    val panel = vm.panel
     Column(modifier) {
-        if (vm.editingText && clip != null && style != null) {
-            TextPanel(vm, view, clip, style, Modifier.weight(1f))
+        if (panel != null && clip != null && panel.fits(view, clip)) {
+            val space = Modifier.weight(1f)
+            when (panel) {
+                Panel.Text -> TextPanel(vm, view, clip, clip.style!!, space)
+                Panel.Speed -> SpeedPanel(vm, view, clip, space)
+                Panel.Sound -> SoundPanel(vm, clip, space)
+            }
             NoticeStrip(vm)
         } else if (cut != null) {
             TransitionPanel(vm, view, cut, Modifier.weight(1f))
@@ -210,6 +215,8 @@ private fun StepButton(icon: ImageVector, description: Int, enabled: Boolean, on
 
 private const val STEP_MS = 60L
 
+private val pictures = arrayOf("video/*", "image/*")
+
 @Composable
 private fun NoticeStrip(vm: EditorViewModel) {
     val notice = vm.notice ?: return
@@ -227,7 +234,8 @@ private fun NoticeStrip(vm: EditorViewModel) {
 
 @Composable
 private fun Toolbar(vm: EditorViewModel, view: ProjectView) {
-    val pickMedia = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), vm::addMedia)
+    val pickMedia = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { vm.addMedia(it) }
+    val pickLayer = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { vm.addMedia(it, over = true) }
     val clip = view.clip(vm.selected)
     val track = view.trackOf(vm.selected)
     Row(
@@ -235,31 +243,47 @@ private fun Toolbar(vm: EditorViewModel, view: ProjectView) {
         horizontalArrangement = Arrangement.SpaceEvenly,
     ) {
         if (clip == null || track == null) {
-            Tool(Icons.Picture, R.string.add_media_short, R.string.add_media) { pickMedia.launch(arrayOf("video/*", "image/*")) }
+            Tool(Icons.Picture, R.string.add_media_short, R.string.add_media) { pickMedia.launch(pictures) }
+            Tool(Icons.Layer, R.string.add_layer_short, R.string.add_layer) { pickLayer.launch(pictures) }
             Tool(Icons.Sound, R.string.add_sound_short, R.string.add_sound) { pickMedia.launch(arrayOf("audio/*")) }
             val text = stringResource(R.string.new_text)
             Tool(Icons.Text, R.string.add_text_short, R.string.add_text) { vm.addText(text) }
             AddTrack(vm)
         } else {
-            val fine = track.sampleAccurate
+            if (clip.style != null) Tool(Icons.Pencil, R.string.edit_text_short, R.string.edit_text) { vm.open(Panel.Text) }
             Tool(Icons.Split, R.string.split, R.string.split, onClick = vm::split)
-            Tool(
-                Icons.StepBack,
-                if (fine) R.string.ms_back_short else R.string.frame_back_short,
-                if (fine) R.string.ms_back else R.string.frame_back,
-            ) { vm.nudge(-1) }
-            Tool(
-                Icons.StepForward,
-                if (fine) R.string.ms_forward_short else R.string.frame_forward_short,
-                if (fine) R.string.ms_forward else R.string.frame_forward,
-            ) { vm.nudge(1) }
-            if (clip.style != null) Tool(Icons.Pencil, R.string.edit_text_short, R.string.edit_text, onClick = vm::editText)
+            Tool(Icons.Trash, R.string.delete, R.string.delete_clip, onClick = vm::deleteSelected)
+            if (view.hasSpeed(clip)) Tool(Icons.Speed, R.string.speed, R.string.speed) { vm.open(Panel.Speed) }
+            if (view.hasSound(clip)) Tool(Icons.Speaker, R.string.sound, R.string.volume) { vm.open(Panel.Sound) }
+            Tool(Icons.Copy, R.string.duplicate, R.string.duplicate, onClick = vm::duplicate)
+            if (view.kindOf(clip) == Kind.Video && clip.speed > 0) {
+                Tool(Icons.Freeze, R.string.freeze, R.string.freeze, onClick = vm::freeze)
+                // A silent video may have given its sound away already.
+                if (view.hasSound(clip) && clip.sound.volume > 0) {
+                    Tool(Icons.Detach, R.string.detach_sound, R.string.detach_sound, onClick = vm::detachSound)
+                }
+            }
             if (view.cutsOf(clip.id).isNotEmpty()) {
                 Tool(Icons.Transition, R.string.transition, R.string.transition_of_clip, onClick = vm::editNearestCut)
             }
-            Tool(Icons.Trash, R.string.delete, R.string.delete_clip, onClick = vm::deleteSelected)
+            // Clips that hold together have no room to move by a little.
+            if (!(track.main && view.magnet)) Nudges(vm, track.sampleAccurate)
         }
     }
+}
+
+@Composable
+private fun Nudges(vm: EditorViewModel, fine: Boolean) {
+    Tool(
+        Icons.StepBack,
+        if (fine) R.string.ms_back_short else R.string.frame_back_short,
+        if (fine) R.string.ms_back else R.string.frame_back,
+    ) { vm.nudge(-1) }
+    Tool(
+        Icons.StepForward,
+        if (fine) R.string.ms_forward_short else R.string.frame_forward_short,
+        if (fine) R.string.ms_forward else R.string.frame_forward,
+    ) { vm.nudge(1) }
 }
 
 @Composable

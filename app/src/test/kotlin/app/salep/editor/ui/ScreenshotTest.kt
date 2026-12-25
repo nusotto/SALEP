@@ -23,6 +23,7 @@ import app.salep.editor.media.MediaLibrary
 import app.salep.editor.media.PreviewEngine
 import app.salep.editor.ui.editor.EditorScreen
 import app.salep.editor.ui.editor.EditorViewModel
+import app.salep.editor.ui.editor.Panel
 import app.salep.editor.ui.home.HomeScreen
 import app.salep.editor.ui.home.NewProjectScreen
 import app.salep.editor.ui.theme.SalepTheme
@@ -135,9 +136,25 @@ class ScreenshotTest {
         shoot("editor-text", act = {
             vm.seek(30)
             vm.select(vm.state.value.tracks.last().clips[0].id)
-            vm.editText()
+            vm.open(Panel.Text)
         }) { EditorScreen(vm, {}, {}) }
     }
+
+    /** Opens a panel for the first clip on the first track that holds [kind]. */
+    private fun panel(name: String, panel: Panel, kind: Kind = Kind.Video) {
+        val vm = editor()
+        shoot(name, act = {
+            vm.seek(30)
+            vm.select(vm.state.value.tracks.first { it.kind == kind }.clips[0].id)
+            vm.open(panel)
+        }) { EditorScreen(vm, {}, {}) }
+    }
+
+    @Test
+    fun editorSpeed() = panel("editor-speed", Panel.Speed)
+
+    @Test
+    fun editorSound() = panel("editor-sound", Panel.Sound, Kind.Audio)
 
     /** With a transition on the cut that the split makes. */
     private fun passing(): EditorViewModel = editor().also { vm ->

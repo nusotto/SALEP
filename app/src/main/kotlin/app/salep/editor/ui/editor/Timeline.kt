@@ -57,6 +57,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -67,7 +68,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
@@ -123,7 +123,11 @@ fun Timeline(vm: EditorViewModel, view: ProjectView, modifier: Modifier = Modifi
         },
     ) {
         Row(Modifier.height(RulerHeight)) {
-            QuantizeSwitch(view.quantize, Modifier.width(HeaderWidth).fillMaxHeight()) { vm.toggleQuantize() }
+            Row(Modifier.width(HeaderWidth).fillMaxHeight().padding(horizontal = 4.dp, vertical = 3.dp), Arrangement.spacedBy(4.dp)) {
+                val half = Modifier.weight(1f).fillMaxHeight()
+                RulerSwitch(Icons.Magnet, R.string.magnet, view.magnet, half.testTag("magnet"), vm::toggleMagnet)
+                RulerSwitch(Icons.Grid, R.string.quantize, view.quantize, half.testTag("quantize"), vm::toggleQuantize)
+            }
             Ruler(
                 timeline, view,
                 Modifier.weight(1f).fillMaxHeight().onSizeChanged { timeline.width = it.width }
@@ -186,24 +190,15 @@ private fun Modifier.tappable(onTap: (Float?) -> Unit): Modifier {
     }.clickable(interactionSource = null, indication = null) { onTap(finger[0]) }
 }
 
-/** Sits at the head of the ruler, whose lines it makes clips hold on to. */
+/** Sits at the head of the ruler and changes how clips fall into place. */
 @Composable
-private fun QuantizeSwitch(on: Boolean, modifier: Modifier, onToggle: () -> Unit) {
-    val name = stringResource(R.string.quantize)
-    val color = if (on) Palette.Ink else Palette.Dim
-    Row(
-        modifier.toggleable(on, role = Role.Switch) { onToggle() }.testTag("quantize")
-            .semantics { contentDescription = name }.padding(horizontal = 6.dp, vertical = 4.dp)
-            .background(if (on) Palette.Line else Palette.Ground, MaterialTheme.shapes.small),
-        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(Icons.Grid, null, Modifier.size(16.dp), tint = color)
-        Text(
-            stringResource(R.string.quantize_short),
-            Modifier.clearAndSetSemantics { }, color = color, style = MaterialTheme.typography.labelMedium, softWrap = false,
-        )
-    }
+private fun RulerSwitch(icon: ImageVector, description: Int, on: Boolean, modifier: Modifier, onToggle: () -> Unit) {
+    val name = stringResource(description)
+    Box(
+        modifier.clip(MaterialTheme.shapes.small).background(if (on) Palette.Line else Palette.Ground)
+            .toggleable(on, role = Role.Switch) { onToggle() }.semantics { contentDescription = name },
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, null, Modifier.size(18.dp), tint = if (on) Palette.Ink else Palette.Dim) }
 }
 
 /** While a header is dragged, its row follows the finger and the rows it passes make room. */
@@ -383,10 +378,15 @@ private fun Clip(
     val asset = view.asset(clip.asset)
     val name = asset?.name ?: clip.style?.text.orEmpty()
     val gone = asset != null && asset.id in vm.missing
+    val pace = when (clip.speed) {
+        NORMAL_SPEED -> ""
+        0 -> stringResource(R.string.frozen) + " · "
+        else -> speedLabel(clip.speed) + " · "
+    }
     val rate = view.rate
     val description = stringResource(
         R.string.clip_description,
-        stringResource(kind.label) + " " + name,
+        stringResource(kind.label) + " " + pace + name,
         rate.timecode(rate.sampleToFrame(clip.startSample)),
         rate.timecode(rate.sampleToFrame(clip.endSample)),
     )
@@ -461,7 +461,7 @@ private fun Clip(
             Modifier.offset { IntOffset(hidden(), 0) }.padding(if (clip.cut == null) side else 16.dp, 5.dp, side, 5.dp)
                 .align(Alignment.CenterStart),
         ) {
-            Text(name, color = Palette.OnClip, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(pace + name, color = Palette.OnClip, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (gone) {
                 Text(
                     stringResource(R.string.missing_file),

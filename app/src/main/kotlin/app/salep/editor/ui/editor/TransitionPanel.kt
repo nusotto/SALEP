@@ -73,15 +73,13 @@ private val WideEnough = 328.dp
 fun TransitionPanel(vm: EditorViewModel, view: ProjectView, cut: CutView, modifier: Modifier = Modifier) {
     val picked = cut.transition?.kind
     Column(modifier.fillMaxWidth().background(Palette.Ground)) {
-        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.transition), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+        PanelHead(R.string.transition, vm::closeCut) {
             val everywhere = stringResource(R.string.transition_everywhere)
             TextButton(
                 vm::setTransitionEverywhere,
                 Modifier.semantics { contentDescription = everywhere },
                 enabled = (view.trackOf(vm.editedCut)?.clips?.count { it.cut != null } ?: 0) > 1,
             ) { Text(stringResource(R.string.transition_everywhere_short), Modifier.clearAndSetSemantics { }) }
-            TextButton(vm::closeCut) { Text(stringResource(R.string.done)) }
         }
         BoxWithConstraints(Modifier.weight(1f).padding(horizontal = 16.dp)) {
             // The groups come in fours.

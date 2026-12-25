@@ -341,6 +341,10 @@ data class ProjectView(
     fun asset(id: Int?): Asset? = assets.find { it.id == id }
 
     fun kindOf(clip: ClipView): Kind = asset(clip.asset)?.kind ?: Kind.Text
+
+    /** Whether the clip can be heard at all, however loud it is set. Stills are silent. */
+    fun hasSound(clip: ClipView): Boolean =
+        clip.speed > 0 && asset(clip.asset).let { it != null && (it.kind == Kind.Audio || it.kind == Kind.Video && it.hasAudio) }
 }
 
 @Serializable

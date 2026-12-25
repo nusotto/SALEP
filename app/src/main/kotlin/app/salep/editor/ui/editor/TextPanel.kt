@@ -1,27 +1,20 @@
 package app.salep.editor.ui.editor
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -32,7 +25,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -92,7 +84,7 @@ fun TextPanel(vm: EditorViewModel, view: ProjectView, clip: ClipView, style: Tex
                 maxLines = 4,
                 shape = MaterialTheme.shapes.medium,
             )
-            TextButton(vm::closeText) { Text(stringResource(R.string.done)) }
+            TextButton(vm::closePanel) { Text(stringResource(R.string.done)) }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             LetterToggle("B", R.string.bold, style.bold, FontStyleSpec(fontWeight = FontWeight.Bold)) { change { copy(bold = it) } }
@@ -105,25 +97,14 @@ fun TextPanel(vm: EditorViewModel, view: ProjectView, clip: ClipView, style: Tex
             }
         }
         Setting(R.string.text_size) {
-            Slider(
-                value = style.size.toFloat(),
-                onValueChange = { change { copy(size = it.roundToInt()) } },
-                valueRange = 20f..300f,
-                modifier = Modifier.weight(1f).widthIn(max = 420.dp),
-                colors = SliderDefaults.colors(inactiveTrackColor = Palette.Line),
+            ValueSlider(
+                R.string.text_size, "${style.size}", style.size.toFloat(), 20f..300f,
+                onChange = { change { copy(size = it.roundToInt()) } }, onDone = {},
             )
         }
         Setting(R.string.text_color) { Swatches(textColors, style.color) { change { copy(color = it) } } }
         Setting(R.string.text_box) { Swatches(boxColors, style.background) { change { copy(background = it) } } }
         Setting(R.string.duration) { Length(vm, view, clip) }
-    }
-}
-
-@Composable
-private fun Setting(title: Int, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(stringResource(title), color = Palette.Dim, style = MaterialTheme.typography.labelLarge)
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, content = content)
     }
 }
 
@@ -137,12 +118,6 @@ private fun Length(vm: EditorViewModel, view: ProjectView, clip: ClipView) {
     Text(rate.timecode(frames), Modifier.padding(horizontal = 8.dp), style = Timecode)
     Step(stringResource(R.string.frame_forward_short), R.string.longer_frame, "longer frame") { vm.changeLength(1) }
     Step("+1 s", R.string.longer_second, "longer second") { vm.changeLength(second) }
-}
-
-@Composable
-private fun Step(text: String, description: Int, tag: String, onClick: () -> Unit) {
-    val spoken = stringResource(description)
-    TextButton(onClick, Modifier.testTag(tag).semantics { contentDescription = spoken }) { Text(text) }
 }
 
 @Composable
@@ -171,23 +146,6 @@ private fun AlignOption(align: Align, description: Int, current: Align, onPick: 
         }
         Column(Modifier.size(20.dp, 14.dp), Arrangement.SpaceBetween, side) {
             for (width in listOf(20, 12, 16)) Box(Modifier.size(width.dp, 2.dp).background(if (on) Palette.OnClip else Palette.Ink))
-        }
-    }
-}
-
-@Composable
-private fun Swatches(colors: List<Pair<Long, Int>>, current: Long, onPick: (Long) -> Unit) {
-    Row(Modifier.selectableGroup()) {
-        for ((color, name) in colors) {
-            val on = color == current
-            val spoken = stringResource(name)
-            Box(
-                Modifier.heightIn(min = 48.dp).size(48.dp).clip(CircleShape)
-                    .selectable(on, role = Role.RadioButton) { onPick(color) }.semantics { contentDescription = spoken }
-                    .then(if (on) Modifier.border(2.dp, Palette.Ink, CircleShape) else Modifier).padding(7.dp)
-                    .border(1.dp, Palette.Dim, CircleShape).background(Color(color), CircleShape),
-                contentAlignment = Alignment.Center,
-            ) { if (color == 0L) Text("∅", color = Palette.Dim) }
         }
     }
 }

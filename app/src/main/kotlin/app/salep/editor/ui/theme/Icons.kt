@@ -36,6 +36,13 @@ object Icons {
     val Check = line("M5 12.500l4.500 4.500L19 7.500")
     val Handle = line("M8 9h8M8 12h8M8 15h8")
     val Share = line("M12 15V4M8 8l4-4 4 4M5 13v6h14v-6")
+    val More = solid("M13.300 6a1.300 1.300 0 1 1-2.600 0 1.300 1.300 0 0 1 2.600 0M13.300 12a1.300 1.300 0 1 1-2.600 0 1.300 1.300 0 0 1 2.600 0M13.300 18a1.300 1.300 0 1 1-2.600 0 1.300 1.300 0 0 1 2.600 0")
+    val Speed = line("M5.500 18a8.500 8.500 0 1 1 13 0M12 13.500l3.800-4.300M13 13.500a1 1 0 1 1-2 0 1 1 0 0 1 2 0")
+    val Copy = line("M9 9h10v10H9zM15 9V5H5v10h4")
+    val Freeze = line("M12 4v16M5.100 8l13.800 8M18.900 8L5.100 16M10 5.500l2 2 2-2M10 18.500l2-2 2 2")
+    val Detach = line("M4 5h16v6H4zM5 16v2M8.500 14.500v5M12 15.500v3M15.500 14v6M19 16v2")
+    val Magnet = line("M6 5v7a6 6 0 0 0 12 0V5h-4v7a2 2 0 0 1-4 0V5zM6 8.500h4M14 8.500h4")
+    val Layer = line("M12 4l8 4.500-8 4.500-8-4.500zM4 13l8 4.500 8-4.500")
     val Wave = line("M4 10v4M8 7v10M12 4v16M16 8v8M20 10v4")
 
     private fun line(path: String) = icon(path, filled = false)
