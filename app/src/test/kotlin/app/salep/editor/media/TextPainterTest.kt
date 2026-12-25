@@ -13,7 +13,7 @@ import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class TextPainterTest {
-    private fun draw(style: TextStyle, scale: Int = 1) = paintText(style, 1920, 1080, scale)!!
+    private fun draw(style: TextStyle, scale: Int = 1) = paintText(style, 1920, 1080, scale)!!.bitmap
 
     /** The outermost columns with anything in them. */
     private fun Bitmap.inked(rows: IntRange = 0 until height): IntRange {
@@ -37,6 +37,25 @@ class TextPainterTest {
         val (one, two) = draw(style) to draw(style, scale = 2)
         assertTrue("${one.width} and ${two.width}", two.width in one.width * 2 - 6..one.width * 2 + 6)
         assertTrue(two.height in one.height * 2 - 6..one.height * 2 + 6)
+    }
+
+    @Test
+    fun `enlarging changes neither the lines nor their size`() {
+        val canvases = listOf(1920 to 1080, 1080 to 1920, 3840 to 2160, 2160 to 3840)
+        val texts = listOf("Bir fincan sıcak salep ve bir akşam", List(8) { "Satır $it" }.joinToString("\n"))
+        for ((width, height) in canvases) for (text in texts) for (size in listOf(80, 300)) {
+            fun shown(scale: Int) = paintText(TextStyle(text, size = size), width, height, scale)!!.run {
+                assertTrue(bitmap.width <= 4096 && bitmap.height <= 4096)
+                bitmap.width / detail to bitmap.height / detail
+            }
+            val plain = shown(1)
+            for (scale in listOf(2, 4)) {
+                val fine = shown(scale)
+                val what = "$text at $size on $width × $height, $scale times finer: $plain and $fine"
+                assertEquals(what, plain.first, fine.first, 2f)
+                assertEquals(what, plain.second, fine.second, 2f)
+            }
+        }
     }
 
     @Test

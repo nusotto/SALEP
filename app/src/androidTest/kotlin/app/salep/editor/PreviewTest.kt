@@ -1,6 +1,7 @@
 package app.salep.editor
 
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.PixelFormat
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -14,6 +15,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.salep.editor.core.Command
 import app.salep.editor.core.EditorSession
 import app.salep.editor.core.FrameRate
+import app.salep.editor.core.Placement
 import app.salep.editor.core.TextStyle
 import app.salep.editor.media.NativeEngine
 import java.util.concurrent.atomic.AtomicBoolean
@@ -131,6 +133,27 @@ class PreviewTest {
         waitFor("both while playing") { picture.get()?.numbers()?.let { (new, old) -> new in 25..45 && old in 10..32 && new > old + 8 } == true }
         waitFor("past the transition") { main { engine.frame } > 45 }
         assertTrue(main { engine.playing })
+    }
+
+    /** Large titles are drawn finer, up to what a texture can hold. */
+    @Test
+    fun enlargingATitleKeepsItsLines() {
+        val p = project(1920, 1080, FrameRate(30, 1))
+        val style = TextStyle("Bir fincan sıcak salep ve bir akşam", background = 0xFF0000FF)
+        val title = p.apply(Command.InsertText(style, null, 0))!!
+        fun boxHeight(): Int = picture.get()?.let { shown ->
+            val rows = (0 until HEIGHT).filter { near(Color.BLUE, shown.getPixel(WIDTH / 2, it)) }
+            if (rows.isEmpty()) 0 else rows.last() - rows.first() + 1
+        } ?: 0
+        show(p)
+        waitFor("a title") { boxHeight() > 0 }
+        val plain = boxHeight()
+        for (scale in listOf(2000, 2500)) {
+            p.apply(Command.SetPlacement(title, Placement(500, 500, scale)))
+            main { engine.setProject(p) }
+            val expected = plain * scale / 1000
+            waitFor("$plain rows become $expected") { boxHeight() in expected - 4..expected + 4 }
+        }
     }
 
     @Test

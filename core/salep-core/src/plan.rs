@@ -131,8 +131,8 @@ pub struct Quad {
 
 impl Quad {
     /// Divides the size around the same centre, for pictures drawn finer than they are shown.
-    pub fn shrink(self, by: u32) -> Self {
-        let (w, h) = (self.w / by as f32, self.h / by as f32);
+    pub fn shrink(self, by: f32) -> Self {
+        let (w, h) = (self.w / by, self.h / by);
         Self { x: self.x + (self.w - w) / 2.0, y: self.y + (self.h - h) / 2.0, w, h }
     }
 }
@@ -492,7 +492,7 @@ mod tests {
         let q = place((1000, 1000), (300, 100), Placement { x: 500, y: 900, scale: 1000 });
         assert_eq!(q, Quad { x: 350.0, y: 850.0, w: 300.0, h: 100.0 });
         let fine = place((1000, 1000), (600, 200), Placement { x: 500, y: 900, scale: 1000 });
-        assert_eq!(fine.shrink(2), q, "drawn with twice the detail, it looks the same");
+        assert_eq!(fine.shrink(2.0), q, "drawn with twice the detail, it looks the same");
     }
 
     #[test]

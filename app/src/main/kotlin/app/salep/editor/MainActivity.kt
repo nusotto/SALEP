@@ -17,6 +17,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -33,6 +34,7 @@ import app.salep.editor.ui.editor.EditorViewModel
 import app.salep.editor.ui.editor.ExportDialog
 import app.salep.editor.ui.home.HomeScreen
 import app.salep.editor.ui.home.NewProjectScreen
+import app.salep.editor.ui.theme.Palette
 import app.salep.editor.ui.theme.SalepTheme
 
 class MainActivity : ComponentActivity() {
@@ -47,13 +49,14 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun App(model: AppModel) {
+internal fun App(model: AppModel) {
     val editor = model.editor
     val projects = model.projects
     when {
         editor != null -> {
             Editor(editor, model::close)
             DisposableEffect(editor) { onDispose(model::release) }
+            if (model.leaving) LeaveDialog(onStay = { model.leaving = false }, onLeave = model::leave)
         }
         model.creating -> {
             BackHandler { model.creating = false }
@@ -69,6 +72,18 @@ private fun App(model: AppModel) {
             text = { Text(stringResource(problem)) },
         )
     }
+}
+
+@Composable
+private fun LeaveDialog(onStay: () -> Unit, onLeave: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onStay,
+        text = { Text(stringResource(R.string.leave_unsaved_body)) },
+        confirmButton = { TextButton(onLeave) { Text(stringResource(R.string.leave_unsaved), color = Palette.Warning) } },
+        dismissButton = { TextButton(onStay) { Text(stringResource(R.string.cancel)) } },
+        containerColor = Palette.Raised,
+        shape = MaterialTheme.shapes.large,
+    )
 }
 
 @Composable

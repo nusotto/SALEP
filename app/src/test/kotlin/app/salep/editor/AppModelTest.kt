@@ -11,8 +11,12 @@ import app.salep.editor.core.EditorSession
 import app.salep.editor.core.FrameRate
 import app.salep.editor.core.Kind
 import app.salep.editor.data.ProjectStore
+import app.salep.editor.ui.StillEngine
+import app.salep.editor.ui.home.NewProject
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -52,6 +56,18 @@ class AppModelTest {
         model.delete(model.projects!!.first { it.id == "holiday" })
         waitFor { held.size == 1 }
         assertEquals(setOf("content://media/2"), held)
+    }
+
+    @Test
+    fun `a project that cannot be saved is not made`() {
+        // A plain file stands in for a disk without room.
+        File(app.filesDir, "projects").writeText("")
+        val model = AppModel(app, SavedStateHandle(), newEngine = { StillEngine() })
+        model.creating = true
+        model.create(NewProject("Yeni", 640, 360, FrameRate(30, 1)))
+        assertEquals(R.string.save_failed, model.problem)
+        assertTrue("what was chosen stays on the screen", model.creating)
+        assertNull(model.editor)
     }
 
     @Test

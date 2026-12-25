@@ -16,6 +16,9 @@
     <string name="delete_project_body">The project is removed from this device. Your videos, pictures and sounds stay where they are.</string>
     <string name="open_too_new">This project was made with a newer version of SALEP. Update the app to open it.</string>
     <string name="open_damaged">This project file is damaged and cannot be opened.</string>
+    <string name="save_failed">The project could not be saved. This device may be out of space. Make some room and try again.</string>
+    <string name="leave_unsaved">Leave without saving</string>
+    <string name="leave_unsaved_body">The latest changes could not be saved and are lost if you leave now. This device may be out of space.</string>
 
     <string name="name">Name</string>
     <string name="aspect">Aspect ratio</string>
@@ -174,6 +177,7 @@
     <string name="error_locked">This track is locked. Unlock it to edit its clips.</string>
     <string name="error_incompatible">This clip does not fit on that kind of track.</string>
     <string name="error_outside_clip">Move the playhead inside the clip to split it.</string>
+    <string name="error_full">There is no room for this on the track. A track holds up to 24 hours.</string>
     <string name="error_other">That edit is not possible here.</string>
     <string name="files_full">Android remembers only 512 files for SALEP. Each new one replaces the oldest, whose clips then go missing. Delete projects you no longer need.</string>
     <string name="error_unreadable">%1$s cannot be read. It may be damaged or in a format this device does not support.</string>
