@@ -42,6 +42,19 @@ class EditorSession private constructor(internal val handle: Long) : AutoCloseab
     fun resolveTrim(clip: Int, end: Boolean, at: Long): Long? =
         NativeCore.resolveTrim(handle, clip, end, at).takeIf { it != Long.MIN_VALUE }
 
+    /** Where the person put the clip for sample [at], or null for a sound. */
+    fun placementAt(clip: Int, at: Long): Placement? =
+        NativeCore.placementAt(handle, clip, at)?.let { CoreJson.decodeFromString(it) }
+
+    /**
+     * What the clip covers of the canvas there, whatever its motion makes of that. For a text it
+     * takes how large it is on the canvas. Null for a sound.
+     */
+    fun outline(clip: Int, at: Long, textWidth: Int = 0, textHeight: Int = 0): CanvasBox? =
+        NativeCore.outline(handle, clip, at, textWidth, textHeight)?.let { (left, top, width, height, turn) ->
+            CanvasBox(left, top, width, height, turn)
+        }
+
     fun save(): String = NativeCore.save(handle)
 
     override fun close() = NativeCore.destroy(handle)

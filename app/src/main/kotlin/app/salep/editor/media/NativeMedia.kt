@@ -26,21 +26,32 @@ internal object NativeMedia {
     /** Describes a file as an asset without a name. Takes over [fd]. Throws when it is unusable. */
     external fun probe(fd: Int, picture: Boolean): String
 
-    external fun videoBitrate(width: Int, height: Int, num: Int, den: Int): Int
+    /**
+     * How loud a file is, up to 255, in steps of a hundredth of a second: [steps] of them, or as
+     * many as there are, beginning with step [from]. Takes over [fd].
+     */
+    external fun loudness(fd: Int, from: Long, steps: Int): ByteArray
 
-    /** Renders [project] into [fd], which it takes over. Returns false when cancelled. */
+    /**
+     * Renders [project] into [fd], which it takes over, as a film of that size with [num] / [den]
+     * frames a second. Returns false when cancelled.
+     */
     external fun export(
         host: EngineHost,
         project: String,
         fd: Int,
         codec: String,
         mime: String,
+        width: Int,
+        height: Int,
+        num: Int,
+        den: Int,
         bitrate: Int,
         listener: ExportListener,
     ): Boolean
 }
 
 internal fun interface ExportListener {
-    /** Called with the number of finished frames. Returns whether to go on. */
-    fun onProgress(frame: Long): Boolean
+    /** Called with the number of finished frames, out of [total]. Returns whether to go on. */
+    fun onProgress(done: Long, total: Long): Boolean
 }

@@ -6,7 +6,7 @@ use crate::history::Editor;
 use crate::model::{Asset, Content, Crop, Kind, Placement, Project, Sound, TextStyle, Track};
 use crate::plan::segments;
 use crate::pose::Motion;
-use crate::time::FrameRate;
+use crate::time::{FrameRate, SAMPLE_RATE};
 use crate::transition::{max_len, TransitionKind};
 
 #[derive(Serialize)]
@@ -60,6 +60,8 @@ struct ClipView<'a> {
     mirror: bool,
     sound: Sound,
     speed: u32,
+    /// Where in its source it begins.
+    source_us: i64,
     /// The cut to the clip before, where a transition can go.
     cut: Option<CutView>,
 }
@@ -132,6 +134,10 @@ pub fn view(editor: &Editor) -> String {
                     crop: c.crop,
                     mirror: c.mirror,
                     sound: c.sound,
+                    source_us: match t.kind {
+                        Kind::Audio => c.position(0) * 1000 / SAMPLE_RATE,
+                        _ => p.rate().thousandths_to_us(c.position(0)),
+                    },
                     speed: c.speed,
                     cut: cut_view(p, t, i),
                 }
@@ -270,6 +276,29 @@ mod tests {
         p.run(TrimEnd { clip, at: p.at(80) }).unwrap();
         let v: serde_json::Value = serde_json::from_str(&view(&Editor::new(p.clone()))).unwrap();
         assert_eq!(v["tracks"][0]["clips"][0]["keys"], serde_json::json!([p.at(20), p.at(60)]));
+    }
+
+    #[test]
+    fn the_view_tells_what_of_the_source_a_clip_shows() {
+        let mut p = project(fps(30));
+        let v = p.add_asset(Kind::Video, 10_000_000);
+        let clip = p.run(InsertMedia { asset: v, track: None, at: 0, over: false }).unwrap().unwrap();
+        let begins = |p: &Project| {
+            let v: serde_json::Value = serde_json::from_str(&view(&Editor::new(p.clone()))).unwrap();
+            let clips = v["tracks"][0]["clips"].as_array().unwrap().clone();
+            clips.iter().map(|c| c["sourceUs"].as_i64().unwrap()).collect::<Vec<_>>()
+        };
+        p.run(TrimStart { clip, at: p.at(60) }).unwrap();
+        assert_eq!(begins(&p), [2_000_000]);
+        p.run(SetSpeed { clip, speed: 2000 }).unwrap();
+        p.run(Split { clip, at: p.at(90) }).unwrap();
+        p.run(Freeze { clip, at: p.at(75) }).unwrap();
+        assert_eq!(begins(&p), [2_000_000, 3_000_000, 3_000_000, 4_000_000]);
+        let a = p.add_asset(Kind::Audio, 10_000_000);
+        let sound = p.run(InsertMedia { asset: a, track: None, at: 0, over: false }).unwrap().unwrap();
+        p.run(MoveTrack { track: p.track_of(sound), to: 0 }).unwrap();
+        p.run(TrimStart { clip: sound, at: 48_000 }).unwrap();
+        assert_eq!(begins(&p), [1_000_000]);
     }
 
     #[test]

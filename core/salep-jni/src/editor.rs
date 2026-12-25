@@ -3,12 +3,14 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use jni::objects::{JObject, JString};
-use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE};
+use jni::sys::{jboolean, jfloatArray, jint, jlong, jstring, JNI_FALSE};
 use jni::JNIEnv;
 use salep_core::composition::{dimensions, Composition};
 use salep_core::edit::{resolve_move, resolve_trim, Edge, EditError};
 use salep_core::history::Editor;
 use salep_core::model::Project;
+use salep_core::output::{film_bytes, video_bitrate};
+use salep_core::plan::{outline, Quad};
 use salep_core::store::{self, LoadError};
 use salep_core::time::FrameRate;
 use salep_core::view::view;
@@ -174,6 +176,44 @@ extern "system" fn Java_app_salep_editor_core_NativeCore_resolveTrim(
     })
 }
 
+/// Where the clip was put for sample `at`, as JSON; null for a sound.
+#[no_mangle]
+extern "system" fn Java_app_salep_editor_core_NativeCore_placementAt(
+    env: JNIEnv,
+    _: JObject,
+    handle: jlong,
+    clip: jint,
+    at: jlong,
+) -> jstring {
+    guard(env, std::ptr::null_mut(), |env| {
+        let placement = unsafe { editor(handle) }.project().placement_at(clip as u32, at);
+        let Some(placement) = placement else { return Ok(std::ptr::null_mut()) };
+        let json = serde_json::to_string(&placement).unwrap_or_default();
+        Ok(env.new_string(json)?.into_raw())
+    })
+}
+
+/// Left, top, width, height and clockwise degrees of the clip on the canvas; null for a sound.
+#[no_mangle]
+extern "system" fn Java_app_salep_editor_core_NativeCore_outline(
+    env: JNIEnv,
+    _: JObject,
+    handle: jlong,
+    clip: jint,
+    at: jlong,
+    text_width: jint,
+    text_height: jint,
+) -> jfloatArray {
+    guard(env, std::ptr::null_mut(), |env| {
+        let text = (text_width.max(0) as u32, text_height.max(0) as u32);
+        let quad = outline(unsafe { editor(handle) }.project(), clip as u32, at, text);
+        let Some(Quad { x, y, w, h, turn }) = quad else { return Ok(std::ptr::null_mut()) };
+        let numbers = env.new_float_array(5)?;
+        env.set_float_array_region(&numbers, 0, &[x, y, w, h, turn])?;
+        Ok(numbers.into_raw())
+    })
+}
+
 #[no_mangle]
 extern "system" fn Java_app_salep_editor_core_NativeCore_frameToSample(
     env: JNIEnv,
@@ -209,4 +249,30 @@ extern "system" fn Java_app_salep_editor_core_NativeCore_dimensions(
         let (w, h) = dimensions(short_edge.max(0) as u32, aspect_w.max(1) as u32, aspect_h.max(1) as u32);
         Ok(((w as jlong) << 32) | h as jlong)
     })
+}
+
+#[no_mangle]
+extern "system" fn Java_app_salep_editor_core_NativeCore_videoBitrate(
+    env: JNIEnv,
+    _: JObject,
+    width: jint,
+    height: jint,
+    num: jint,
+    den: jint,
+    quality: jint,
+) -> jint {
+    guard(env, 0, |_| {
+        let size = (width.max(0) as u32, height.max(0) as u32);
+        Ok(video_bitrate(size, rate(num, den)?, quality.max(0) as u32) as jint)
+    })
+}
+
+#[no_mangle]
+extern "system" fn Java_app_salep_editor_core_NativeCore_filmBytes(
+    env: JNIEnv,
+    _: JObject,
+    bitrate: jint,
+    samples: jlong,
+) -> jlong {
+    guard(env, 0, |_| Ok(film_bytes(bitrate.max(0) as u32, samples)))
 }

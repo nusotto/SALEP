@@ -18,6 +18,7 @@ import app.salep.editor.core.Transition
 import app.salep.editor.core.TransitionKind
 import app.salep.editor.media.DeviceLibrary
 import app.salep.editor.media.EngineHost
+import app.salep.editor.media.FilmSettings
 import app.salep.editor.media.NativeMedia
 import java.io.File
 import java.nio.ByteOrder
@@ -58,18 +59,25 @@ fun EditorSession.put(name: String, frame: Long): Int {
     return apply(Command.InsertMedia(asset, null, rate.frameToSample(frame)))!!
 }
 
-fun EditorSession.export(): File {
+/** As a film like the project itself, unless [film] says otherwise. */
+fun EditorSession.export(film: FilmSettings = FilmSettings(state.value)): File {
     val out = File(context.cacheDir, "film.mp4").apply { delete() }
     val mode = ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_CREATE
     val fd = ParcelFileDescriptor.open(out, mode).detachFd()
-    val view = state.value
     val mime = MediaFormat.MIMETYPE_VIDEO_AVC
     val codec = MediaCodecList(MediaCodecList.REGULAR_CODECS)
-        .findEncoderForFormat(MediaFormat.createVideoFormat(mime, view.width, view.height))!!
+        .findEncoderForFormat(MediaFormat.createVideoFormat(mime, film.width, film.height))!!
     val seen = mutableListOf<Long>()
-    val finished = NativeMedia.export(EngineHost(context), save(), fd, codec, mime, 4_000_000) { seen += it; true }
+    var all = 0L
+    val finished = NativeMedia.export(
+        EngineHost(context), save(), fd, codec, mime, film.width, film.height, film.rate.num, film.rate.den, 4_000_000,
+    ) { done, total ->
+        seen += done
+        all = total
+        true
+    }
     assertTrue(finished)
-    assertTrue("progress counts every frame", seen == (0..view.durationFrames).toList())
+    assertTrue("progress counts every frame", seen == (0..all).toList())
     return out
 }
 

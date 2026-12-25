@@ -21,7 +21,7 @@ mod stage;
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_os = "android")]
-pub use android::{export, preview, probe, window};
+pub use android::{export, preview, probe, sound, window};
 
 /// Something the device could not do. The text is for the log, not for the person.
 #[derive(Debug)]

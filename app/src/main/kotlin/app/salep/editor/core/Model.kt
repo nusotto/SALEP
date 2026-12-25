@@ -147,6 +147,9 @@ data class Placement(
     val opacity: Int = 1000,
 )
 
+/** Part of the canvas, in its pixels. It is turned around its middle, clockwise by [turn] degrees. */
+data class CanvasBox(val left: Float, val top: Float, val width: Float, val height: Float, val turn: Float)
+
 /** [volume] is in thousandths of how loud the file is, the fades in samples of the timeline. */
 @Serializable
 data class Sound(val volume: Int = 1000, val fadeIn: Long = 0, val fadeOut: Long = 0)
@@ -371,6 +374,8 @@ data class ClipView(
     val sound: Sound = Sound(),
     /** In thousandths; a still picture of a video has 0. */
     val speed: Int = 1000,
+    /** Where in its file it begins. */
+    val sourceUs: Long = 0,
     /** The cut to the clip before, if the two touch and are to be seen. */
     val cut: CutView? = null,
 )

@@ -29,6 +29,17 @@ class ExporterTest {
     }
 
     @Test
+    fun `a film is as its project unless told otherwise`() {
+        val project = EditorSession.create("p", 1920, 1080, FrameRate(30, 1)).state.value
+        val film = FilmSettings(project)
+        assertEquals(FilmSettings(1920, 1080, FrameRate(30, 1), quality = 1000), film)
+        assertEquals(9_953_280, film.bitrate)
+        assertEquals(4_976_640, film.copy(quality = 500).bitrate)
+        // Picture and sound of ten seconds, in bytes.
+        assertEquals((9_953_280L + 192_000) * 10 / 8, film.bytes(480_000))
+    }
+
+    @Test
     fun `file names keep what a file name can hold`() {
         assertEquals("Boğaz turu", fileName("Boğaz turu"))
         assertEquals("a_b_c_ 1_2", fileName("a/b\\c: 1?2"))

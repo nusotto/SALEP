@@ -138,6 +138,35 @@ class EditorSessionTest {
     }
 
     @Test
+    fun `where a clip lies crosses the bridge`() {
+        val s = session()
+        val clip = s.apply(Command.InsertMedia(s.apply(Command.AddAsset(video()))!!, null, 0))!!
+        assertEquals(CanvasBox(0f, 0f, 1920f, 1080f, 0f), s.outline(clip, 0))
+        s.apply(Command.SetKey(clip, 0, true))
+        s.apply(Command.SetPlacement(clip, Placement(x = 750, scale = 500, rotation = 900), s.rate.frameToSample(20)))
+        val half = s.rate.frameToSample(10)
+        assertEquals(Placement(x = 625, scale = 750, rotation = 450), s.placementAt(clip, half))
+        assertEquals(CanvasBox(1200f - 720f, 540f - 405f, 1440f, 810f, 45f), s.outline(clip, half))
+
+        // Only the one who draws a text knows how large it is.
+        val title = s.apply(Command.InsertText(style, null, 0))!!
+        assertEquals(CanvasBox(960f - 100f, 540f - 30f, 200f, 60f, 0f), s.outline(title, 0, textWidth = 200, textHeight = 60))
+
+        val sound = s.apply(Command.DetachSound(clip))!!
+        assertNull(s.outline(sound, 0))
+        assertNull(s.placementAt(sound, 0))
+        assertNull("there is no such clip", s.placementAt(999, 0))
+    }
+
+    @Test
+    fun `the view tells where a clip begins in its file`() {
+        val s = session()
+        val clip = s.apply(Command.InsertMedia(s.apply(Command.AddAsset(video()))!!, null, 0))!!
+        val right = s.apply(Command.Split(clip, s.rate.frameToSample(15)))!!
+        assertEquals(0L to 500_000L, s.state.value.clip(clip)!!.sourceUs to s.state.value.clip(right)!!.sourceUs)
+    }
+
+    @Test
     fun `the main track holds together`() {
         val s = EditorSession.create("Deneme", 1920, 1080, FrameRate(30, 1))
         val asset = s.apply(Command.AddAsset(video()))!!

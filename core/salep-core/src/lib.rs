@@ -6,6 +6,8 @@ pub mod history;
 mod magnet;
 pub mod mix;
 pub mod model;
+pub mod output;
+pub mod peaks;
 pub mod pick;
 mod place;
 pub mod plan;

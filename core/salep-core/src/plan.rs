@@ -166,6 +166,22 @@ fn centred(canvas: (u32, u32), w: f32, h: f32, p: Pose) -> Quad {
     Quad { x, y, w, h, turn: p.turn }
 }
 
+/// Where a clip was put on the canvas for sample `at`, whatever its motion makes of that. How large
+/// `text` is only the one who draws it knows.
+pub fn outline(p: &Project, clip: u32, at: i64, text: (u32, u32)) -> Option<Quad> {
+    let pose = p.placement_at(clip, at)?.into();
+    let (t, c) = p.find_clip(clip)?;
+    let clip = &p.tracks[t].clips[c];
+    let canvas = p.composition.size();
+    Some(match clip.content {
+        Content::Text { .. } => place(canvas, text, pose),
+        Content::Media { asset } => {
+            let asset = p.asset(asset)?;
+            fit(canvas, (asset.width, asset.height), asset.rotation, clip.crop, pose)
+        }
+    })
+}
+
 /// A stretch of sound, in samples.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Segment {
@@ -317,7 +333,8 @@ pub(crate) fn sound_of(p: &Project, track: &Track, clip: &Clip) -> Option<Segmen
 mod tests {
     use super::*;
     use crate::edit::{Command::*, TrackFlag};
-    use crate::model::{Kind, Placement};
+    use crate::model::{Asset, Kind, Placement};
+    use crate::pose::{Cycle, CycleKind, Motion};
     use crate::testkit::*;
     use crate::time::FrameRate;
     use crate::transition::Transition;
@@ -571,6 +588,38 @@ mod tests {
         assert_eq!(fit((1000, 1000), (1000, 500), 90, crop, whole), rect(0.0, 0.0, 1000.0, 1000.0));
         let turned = Placement { rotation: 300, ..Placement::default() };
         assert_eq!(fit((1920, 1080), (1920, 1080), 0, Crop::default(), turned.into()).turn, 30.0);
+    }
+
+    #[test]
+    fn the_outline_is_where_a_clip_was_put() {
+        let mut p = project(fps(30));
+        let asset = Asset {
+            kind: Kind::Video,
+            duration_us: 1_000_000,
+            width: 1920,
+            height: 1080,
+            rotation: 90,
+            ..Asset::default()
+        };
+        let v = p.run(AddAsset { asset }).unwrap().unwrap();
+        let film = p.run(InsertMedia { asset: v, track: None, at: 0, over: false }).unwrap().unwrap();
+        assert_eq!(outline(&p, film, 0, (0, 0)), Some(rect(656.25, 0.0, 607.5, 1080.0)));
+        // Where the keys take it, but not where it swings on its way.
+        let cycle = Some(Cycle { kind: CycleKind::Swing, len: 10, from: 0 });
+        p.run(SetMotion { clip: film, motion: Motion { cycle, ..Motion::default() } }).unwrap();
+        for (f, x) in [(0, 0), (20, 1000)] {
+            p.run(SetKey { clip: film, at: p.at(f), on: true }).unwrap();
+            let placement = Placement { x, rotation: 900, ..Placement::default() };
+            p.run(SetPlacement { clip: film, placement, at: p.at(f) }).unwrap();
+        }
+        let half_way = outline(&p, film, p.at(10), (0, 0)).unwrap();
+        assert_eq!(half_way, Quad { turn: 90.0, ..rect(656.25, 0.0, 607.5, 1080.0) });
+        // Text is as large as it was drawn.
+        let title = p.run(InsertText { style: style("a"), track: None, at: 0 }).unwrap().unwrap();
+        assert_eq!(outline(&p, title, 0, (200, 80)), Some(rect(860.0, 500.0, 200.0, 80.0)));
+        let sound = p.add_asset(Kind::Audio, 1_000_000);
+        let sound = p.run(InsertMedia { asset: sound, track: None, at: 0, over: false }).unwrap().unwrap();
+        assert_eq!((outline(&p, sound, 0, (1, 1)), outline(&p, 999, 0, (1, 1))), (None, None));
     }
 
     #[test]
