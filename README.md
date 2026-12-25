@@ -3,7 +3,8 @@
 Android için kare hassasiyetinde, çok kanallı bir video düzenleyici. Zaman çizelgesi, düzenleme kuralları, önizleme ve MP4 çıktısı Rust ile; arayüz Kotlin ve Jetpack Compose ile yazıldı.
 
 - Tuvalin boyutunu, en-boy oranını ve sabit kare hızını (23,976'dan 60'a) proje başında seçersin. En-boy oranını sonradan da değiştirebilirsin.
-- Video, görsel, metin ve ses için istediğin kadar kanal ekler, sürükleyerek sıralar, gizler, kilitler, sessize alırsın.
+- Video, görsel, metin ve ses için istediğin kadar kanal ekler, adlandırır, sürükleyerek ya da menüden sıralar, gizler, kilitler, sessize alırsın. Yeni görüntü katmanı yazıların altına gelir, böylece yazıyı örtmez.
+- Bir klibi iki kanalın arasına bırakınca orada kendi kanalı açılır. Son klibi giden kanal kendiliğinden kalkar; adını verdiğin, boş eklediğin ve ana kanal kalır. Sürüklerken çizelge kenarlarda yukarı ve aşağı da kayar.
 - Cetvele dokunarak o ana gider, bütün videoyu gösteren şeritle uzağa atlar, düğmelerle kare kare ilerler ya da süreye dokunup gideceğin zamanı yazarsın. Çizgi, yakınındaki kesimlere tutunur.
 - Klipleri kaydırır, uyumlu kanallar arasında taşır, böler, iki ucundan kırpar, çoğaltırsın. Video kliplerinde kareleri, ses kliplerinde dalgayı görürsün.
 - "Mıknatıs" açıkken ana kanalda boşluk kalmaz: sildiğin, kısalttığın ya da araya koyduğun her şeyde sonraki klipler ve onlara bağlı yazılar, sesler birlikte kayar. Kapatınca her klip bıraktığın yerde kalır.
@@ -89,7 +90,7 @@ app                Arayüz, dosya seçme, kayıt, ön plan hizmeti.
 
 **Hız kesirsiz saklanır.** Klip hızı binde olarak, kaynaktaki yer de ondan hesaplanarak tutulur. Hızlandırılmış bir klibi bölsen de iki yarı, bölünmemiş klibin tam olarak aynı karelerini gösterir.
 
-Ayrıntılar: [ilk tasarım](docs/superpowers/specs/2026-12-24-salep-editor-design.md), [klip araçları, hareket ve mıknatıs](docs/superpowers/specs/2026-12-25-salep-clip-tools-design.md).
+Ayrıntılar: [ilk tasarım](docs/superpowers/specs/2026-12-24-salep-editor-design.md), [klip araçları, hareket ve mıknatıs](docs/superpowers/specs/2026-12-25-salep-clip-tools-design.md), [katmanlar](docs/superpowers/specs/2026-12-25-salep-layers-design.md).
 
 Gömülü fontların hepsi SIL Open Font License ile gelir. Lisans metinleri fontların yanında, `app/src/main/assets/fonts` içindedir.
 
@@ -104,6 +105,7 @@ Gömülü fontların hepsi SIL Open Font License ile gelir. Lisans metinleri fon
 - Kesimin geçiş olan ucunda giriş ya da çıkış animasyonu oynamaz.
 - Çizelgedeki kareler en yakın anahtar kareden gelir, tam o anı göstermeyebilir; kırpmayı ve aynayı da göstermez. Kesin görüntü önizlemededir.
 - Yeni sürümle kaydedilen projeyi eski sürüm açmaz, "güncelle" der. Eski projeler yeni sürümde açılır ve mıknatıs onlarda kapalı gelir.
+- Gizlenen kanalın görüntüsü kalkar, sesi sürer. Sesi, kanal başlığındaki hoparlörle ayrıca kapatırsın.
 - Bir klibi tersten oynatma, filtre, renk ayarı ve yeşil perde yok.
 - HDR videolar SDR'ye çevrilir. Çevirmeyi desteklemeyen cihazlarda renkler soluk görünebilir.
 - Aynı karede üst üste altıdan fazla video, telefonun kod çözücü sınırına takılabilir.
