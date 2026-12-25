@@ -73,8 +73,8 @@ mod tests {
         let v = p.add_asset(Kind::Video, 5_000_000);
         let a = p.add_asset(Kind::Audio, 5_000_000);
         p.add_asset(Kind::Image, 0); // never used
-        p.run(InsertMedia { asset: v, track: None, at: 0 }).unwrap();
-        p.run(InsertMedia { asset: a, track: None, at: 500 }).unwrap();
+        p.run(InsertMedia { asset: v, track: None, at: 0, over: false }).unwrap();
+        p.run(InsertMedia { asset: a, track: None, at: 500, over: false }).unwrap();
         p.run(InsertText { style: style("Merhaba 👋"), track: None, at: 0 }).unwrap();
         p
     }

@@ -33,11 +33,14 @@ class EditorSession private constructor(internal val handle: Long) : AutoCloseab
 
     /** Where the clip would start if it were dropped at sample [at], or null if it may not be. */
     fun resolveMove(clip: Int, track: Int, at: Long): Long? =
-        NativeCore.resolveMove(handle, clip, track, at).takeIf { it >= 0 }
+        NativeCore.resolveMove(handle, clip, track, at).takeIf { it != Long.MIN_VALUE }
 
-    /** Where that edge would end up if it were trimmed to sample [at]. */
+    /**
+     * Where that edge would end up if it were trimmed to sample [at]. On the main track a start
+     * can lie before the start of the film, until the clips close up.
+     */
     fun resolveTrim(clip: Int, end: Boolean, at: Long): Long? =
-        NativeCore.resolveTrim(handle, clip, end, at).takeIf { it >= 0 }
+        NativeCore.resolveTrim(handle, clip, end, at).takeIf { it != Long.MIN_VALUE }
 
     fun save(): String = NativeCore.save(handle)
 

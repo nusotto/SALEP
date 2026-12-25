@@ -17,6 +17,9 @@ use crate::{guard, text, Thrown, EDIT_EXCEPTION, LOAD_EXCEPTION};
 
 const NOTHING: jlong = -1;
 
+/// Said instead of a position, which can lie before the start of the film.
+const NOWHERE: jlong = jlong::MIN;
+
 fn open(editor: Editor) -> jlong {
     Box::into_raw(Box::new(Mutex::new(editor))) as jlong
 }
@@ -149,9 +152,9 @@ extern "system" fn Java_app_salep_editor_core_NativeCore_resolveMove(
     track: jint,
     at: jlong,
 ) -> jlong {
-    guard(env, NOTHING, |_| {
+    guard(env, NOWHERE, |_| {
         let editor = unsafe { editor(handle) };
-        Ok(resolve_move(editor.project(), clip as u32, track as u32, at).unwrap_or(NOTHING))
+        Ok(resolve_move(editor.project(), clip as u32, track as u32, at).unwrap_or(NOWHERE))
     })
 }
 
@@ -165,9 +168,9 @@ extern "system" fn Java_app_salep_editor_core_NativeCore_resolveTrim(
     at: jlong,
 ) -> jlong {
     let edge = if end != JNI_FALSE { Edge::End } else { Edge::Start };
-    guard(env, NOTHING, |_| {
+    guard(env, NOWHERE, |_| {
         let editor = unsafe { editor(handle) };
-        Ok(resolve_trim(editor.project(), clip as u32, edge, at).unwrap_or(NOTHING))
+        Ok(resolve_trim(editor.project(), clip as u32, edge, at).unwrap_or(NOWHERE))
     })
 }
 

@@ -4,6 +4,7 @@
 //! and how many units it has run since, so the pieces of a split clip agree on every one.
 
 use crate::edit::{make_way, open_clip, sound_end, split, track_end, EditError, Grid, Result, STILL_SAMPLES};
+use crate::magnet::Ties;
 use crate::model::{Clip, Content, Kind, Project};
 
 /// Speeds are in thousandths.
@@ -50,7 +51,7 @@ impl Project {
 }
 
 /// The clip begins with the same picture as before and covers the same part of its source.
-pub fn set_speed(p: &mut Project, id: u32, speed: u32) -> Result<Option<u32>> {
+pub(crate) fn set_speed(p: &mut Project, ties: &mut Ties, id: u32, speed: u32) -> Result<Option<u32>> {
     let (t, c) = open_clip(p, id)?;
     let clip = &p.tracks[t].clips[c];
     let (Some(old), Some(source)) = (p.reach(clip), p.source_len(clip)) else {
@@ -79,13 +80,16 @@ pub fn set_speed(p: &mut Project, id: u32, speed: u32) -> Result<Option<u32>> {
     if new.end() > track_end(p, track.kind).max(clip.end()) {
         return Err(EditError::Full);
     }
+    let (was, len) = (clip.speed as i64, new.len);
+    let is = speed as i64;
+    ties.inside(id, |k| ((k * was + is / 2) / is).min(len));
     p.tracks[t].clips[c] = new;
     make_way(p, t, c + 1)?;
     Ok(Some(id))
 }
 
 /// Puts a still of the picture at `at` in there, and what comes after it later.
-pub fn freeze(p: &mut Project, id: u32, at: i64) -> Result<Option<u32>> {
+pub(crate) fn freeze(p: &mut Project, ties: &mut Ties, id: u32, at: i64) -> Result<Option<u32>> {
     let (t, c) = open_clip(p, id)?;
     let clip = &p.tracks[t].clips[c];
     let Content::Media { .. } = clip.content else { return Err(EditError::Incompatible) };
@@ -105,16 +109,17 @@ pub fn freeze(p: &mut Project, id: u32, at: i64) -> Result<Option<u32>> {
         transition: None,
         ..clip.clone()
     };
-    let first = frame == clip.start;
+    let (cut, len) = (frame - clip.start, still.len);
     let made = p.new_id();
     still.id = made;
-    if first {
+    if cut == 0 {
         // The cut before it stays as it looks.
         still.transition = p.tracks[t].clips[c].transition.take();
         p.tracks[t].clips.insert(c, still);
         make_way(p, t, c + 1)?;
     } else {
-        split(p, id, at)?;
+        split(p, ties, id, at)?;
+        ties.inside(id, |k| if k < cut { k } else { k + len });
         p.tracks[t].clips.insert(c + 1, still);
         make_way(p, t, c + 2)?;
     }
@@ -272,7 +277,7 @@ mod tests {
             assert_eq!(p.clip(clip).speed, kept);
         }
         let i = p.add_asset(Kind::Image, 0);
-        let still = p.run(InsertMedia { asset: i, track: None, at: 0 }).unwrap().unwrap();
+        let still = p.run(InsertMedia { asset: i, track: None, at: 0, over: false }).unwrap().unwrap();
         let title = p.run(InsertText { style: style("a"), track: None, at: 0 }).unwrap().unwrap();
         for clip in [still, title] {
             assert_eq!(p.run(SetSpeed { clip, speed: 2000 }), Err(EditError::Incompatible));

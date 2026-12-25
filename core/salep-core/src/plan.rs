@@ -426,9 +426,9 @@ mod tests {
         let mut p = project(ntsc());
         let v = p.add_asset(Kind::Video, 5_000_000);
         let i = p.add_asset(Kind::Image, 0);
-        let clip = p.run(InsertMedia { asset: v, track: None, at: 0 }).unwrap().unwrap();
+        let clip = p.run(InsertMedia { asset: v, track: None, at: 0, over: false }).unwrap().unwrap();
         p.run(TrimStart { clip, at: p.at(3) }).unwrap();
-        let pic = p.run(InsertMedia { asset: i, track: None, at: 0 }).unwrap().unwrap();
+        let pic = p.run(InsertMedia { asset: i, track: None, at: 0, over: false }).unwrap().unwrap();
         let title = p.run(InsertText { style: style("t"), track: None, at: 0 }).unwrap().unwrap();
         assert_eq!(ids(&p, 2), [pic, title]);
         assert_eq!(ids(&p, 10), [clip, pic, title]);
@@ -524,9 +524,9 @@ mod tests {
         let v = p.add_asset(Kind::Video, 1_000_000);
         let a = p.add_asset(Kind::Audio, 1_000_000);
         let i = p.add_asset(Kind::Image, 0);
-        let clip = p.run(InsertMedia { asset: v, track: None, at: p.at(3) }).unwrap().unwrap();
-        let sound = p.run(InsertMedia { asset: a, track: None, at: 0 }).unwrap().unwrap();
-        p.run(InsertMedia { asset: i, track: None, at: 0 }).unwrap();
+        let clip = p.run(InsertMedia { asset: v, track: None, at: p.at(3), over: false }).unwrap().unwrap();
+        let sound = p.run(InsertMedia { asset: a, track: None, at: 0, over: false }).unwrap().unwrap();
+        p.run(InsertMedia { asset: i, track: None, at: 0, over: false }).unwrap();
         let ids = |p: &Project| segments(p).iter().map(|s| s.clip).collect::<Vec<_>>();
         assert_eq!(ids(&p), [sound, clip]);
         assert_eq!((segments(&p)[1].start, segments(&p)[1].len), (4800, 48_000));

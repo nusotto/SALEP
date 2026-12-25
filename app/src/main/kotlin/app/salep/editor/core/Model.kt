@@ -165,6 +165,10 @@ sealed interface Command {
     @Serializable @SerialName("setQuantize")
     data class SetQuantize(val on: Boolean) : Command
 
+    /** Whether the main track closes its gaps and takes the other clips along. */
+    @Serializable @SerialName("setMagnet")
+    data class SetMagnet(val on: Boolean) : Command
+
     @Serializable @SerialName("addTrack")
     data class AddTrack(val kind: Kind) : Command
 
@@ -180,8 +184,9 @@ sealed interface Command {
     @Serializable @SerialName("addAsset")
     data class AddAsset(val asset: Asset) : Command
 
+    /** With [over] pictures go on a layer above the main track instead of on it. */
     @Serializable @SerialName("insertMedia")
-    data class InsertMedia(val asset: Int, val track: Int?, val at: Long) : Command
+    data class InsertMedia(val asset: Int, val track: Int?, val at: Long, val over: Boolean = false) : Command
 
     @Serializable @SerialName("insertText")
     data class InsertText(val style: TextStyle, val track: Int?, val at: Long) : Command
@@ -210,6 +215,17 @@ sealed interface Command {
     @Serializable @SerialName("setPlacement")
     data class SetPlacement(val clip: Int, val placement: Placement) : Command
 
+    /** [speed] is in thousandths. */
+    @Serializable @SerialName("setSpeed")
+    data class SetSpeed(val clip: Int, val speed: Int) : Command
+
+    /** Puts a still of the picture at [at] in between. */
+    @Serializable @SerialName("freeze")
+    data class Freeze(val clip: Int, val at: Long) : Command
+
+    @Serializable @SerialName("duplicate")
+    data class Duplicate(val clip: Int) : Command
+
     /** How the picture passes over to [clip] from the one before; null for a plain cut. */
     @Serializable @SerialName("setTransition")
     data class SetTransition(val clip: Int, val transition: Transition?) : Command
@@ -226,6 +242,7 @@ data class ProjectView(
     val height: Int,
     val rate: FrameRate,
     val quantize: Boolean,
+    val magnet: Boolean,
     val canUndo: Boolean,
     val canRedo: Boolean,
     val durationFrames: Long,
@@ -260,6 +277,8 @@ data class TrackView(
     val locked: Boolean,
     val muted: Boolean,
     val subframe: Boolean,
+    /** Holds its clips together while the magnet is on. */
+    val main: Boolean,
     val sampleAccurate: Boolean,
     val clips: List<ClipView>,
 )
@@ -272,6 +291,8 @@ data class ClipView(
     val asset: Int? = null,
     val style: TextStyle? = null,
     val placement: Placement,
+    /** In thousandths; a still picture of a video has 0. */
+    val speed: Int = 1000,
     /** The cut to the clip before, if the two touch and are to be seen. */
     val cut: CutView? = null,
 )

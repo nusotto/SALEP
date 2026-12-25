@@ -18,12 +18,12 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import app.salep.editor.core.Asset
 import app.salep.editor.core.Command
-import app.salep.editor.core.EditorSession
 import app.salep.editor.core.FrameRate
 import app.salep.editor.core.Kind
 import app.salep.editor.core.TrackFlag
 import app.salep.editor.core.Transition
 import app.salep.editor.core.TransitionKind
+import app.salep.editor.freeSession
 import app.salep.editor.ui.editor.EditorScreen
 import app.salep.editor.ui.editor.EditorViewModel
 import app.salep.editor.ui.theme.SalepTheme
@@ -51,7 +51,7 @@ class TransitionScreenTest {
 
     private val rate = FrameRate(30, 1)
     private val engine = Glimpse()
-    private val session = EditorSession.create("Deneme", 1920, 1080, rate)
+    private val session = freeSession("Deneme", 1920, 1080, rate)
     private lateinit var vm: EditorViewModel
 
     private val view get() = session.state.value

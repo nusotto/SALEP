@@ -1,5 +1,6 @@
 package app.salep.editor.core
 
+import app.salep.editor.freeSession
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -15,7 +16,7 @@ class EditorSessionTest {
     private val ntsc = FrameRate(30_000, 1001)
     private val style = TextStyle(text = "Şekerli salep ☕👋")
 
-    private fun session(rate: FrameRate = FrameRate(30, 1)) = EditorSession.create("Deneme", 1920, 1080, rate)
+    private fun session(rate: FrameRate = FrameRate(30, 1)) = freeSession("Deneme", 1920, 1080, rate)
 
     private fun video(us: Long = 2_000_000) =
         Asset(kind = Kind.Video, uri = "content://v", name = "v.mp4", durationUs = us, width = 1920, height = 1080, hasAudio = true)
@@ -87,6 +88,37 @@ class EditorSessionTest {
             assertEquals(1080, it.width)
             assertEquals(ntsc, it.rate)
         }
+    }
+
+    @Test
+    fun `clip tools cross the bridge`() {
+        val s = session()
+        val clip = s.apply(Command.InsertMedia(s.apply(Command.AddAsset(video()))!!, null, 0))!!
+        s.apply(Command.SetSpeed(clip, 2000))
+        assertEquals(2000 to 30 * 1600L, s.state.value.clip(clip)!!.let { it.speed to it.endSample })
+        val still = s.apply(Command.Freeze(clip, s.rate.frameToSample(10)))!!
+        assertEquals(0, s.state.value.clip(still)!!.speed)
+        val copy = s.apply(Command.Duplicate(clip))!!
+        assertEquals(10 * 1600L, s.state.value.clip(copy)!!.startSample)
+    }
+
+    @Test
+    fun `the main track holds together`() {
+        val s = EditorSession.create("Deneme", 1920, 1080, FrameRate(30, 1))
+        val asset = s.apply(Command.AddAsset(video()))!!
+        val (first, second) = List(2) { s.apply(Command.InsertMedia(asset, null, it * 999_999L))!! }
+        val main = s.state.value.trackOf(first)!!
+        assertTrue(s.state.value.magnet && main.main)
+        assertEquals(60 * 1600L, s.state.value.clip(second)!!.startSample)
+        val above = s.apply(Command.InsertMedia(asset, null, 0, over = true))!!
+        assertFalse(s.state.value.trackOf(above)!!.main)
+        // An edge can go to the left of the start, but nothing is possible for a clip that is not there.
+        s.apply(Command.TrimStart(first, 1600L * 10))
+        assertEquals(-1600L * 4, s.resolveTrim(first, false, -1600L * 4))
+        assertNull(s.resolveTrim(999, false, 0))
+        assertEquals(0L, s.resolveMove(second, main.id, 0))
+        s.apply(Command.SetMagnet(false))
+        assertTrue(s.state.value.tracks.none { it.main })
     }
 
     @Test

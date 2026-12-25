@@ -37,11 +37,11 @@ import androidx.core.view.WindowInsetsCompat
 import app.salep.editor.core.Asset
 import app.salep.editor.core.ClipView
 import app.salep.editor.core.Command
-import app.salep.editor.core.EditorSession
 import app.salep.editor.core.FrameRate
 import app.salep.editor.core.Kind
 import app.salep.editor.core.TextStyle
 import app.salep.editor.core.TrackFlag
+import app.salep.editor.freeSession
 import app.salep.editor.media.MediaLibrary
 import app.salep.editor.media.PreviewEngine
 import app.salep.editor.ui.editor.EditorScreen
@@ -69,7 +69,7 @@ class EditorScreenTest {
 
     private val rate = FrameRate(30, 1)
     private var engine: PreviewEngine = StillEngine()
-    private val session = EditorSession.create("Deneme", 1920, 1080, rate)
+    private val session = freeSession("Deneme", 1920, 1080, rate)
     private lateinit var vm: EditorViewModel
     private var saved: String? = null
 

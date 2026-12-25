@@ -48,7 +48,9 @@ fun open(name: String): Asset {
     return asset!!
 }
 
-fun project(width: Int, height: Int, rate: FrameRate) = EditorSession.create("test", width, height, rate)
+/** With a free timeline. */
+fun project(width: Int, height: Int, rate: FrameRate) =
+    EditorSession.create("test", width, height, rate).apply { apply(Command.SetMagnet(false)) }
 
 /** Adds a file to the project and puts it at a frame. Returns the clip. */
 fun EditorSession.put(name: String, frame: Long): Int {

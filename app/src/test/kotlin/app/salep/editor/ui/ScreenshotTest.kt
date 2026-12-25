@@ -18,6 +18,7 @@ import app.salep.editor.core.TextStyle
 import app.salep.editor.core.Transition
 import app.salep.editor.core.TransitionKind
 import app.salep.editor.data.ProjectSummary
+import app.salep.editor.freeSession
 import app.salep.editor.media.MediaLibrary
 import app.salep.editor.media.PreviewEngine
 import app.salep.editor.ui.editor.EditorScreen
@@ -74,7 +75,7 @@ class ScreenshotTest {
 
     private fun editor(): EditorViewModel {
         val rate = FrameRate(30_000, 1001)
-        val session = EditorSession.create("Boğaz turu", 1920, 1080, rate)
+        val session = freeSession("Boğaz turu", 1920, 1080, rate)
         fun asset(kind: Kind, name: String, seconds: Int) = session.apply(
             Command.AddAsset(Asset(kind = kind, uri = name, name = name, durationUs = seconds * 1_000_000L, width = 1920, height = 1080)),
         )!!

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::composition::Composition;
 use crate::edit::{FAR_SAMPLE, MAX_SAMPLE};
+use crate::magnet::gapless;
 use crate::retime::{MAX_SPEED, MIN_SPEED, NORMAL_SPEED};
 use crate::time::{FrameRate, SAMPLE_RATE};
 use crate::transition::Transition;
@@ -25,7 +26,7 @@ impl Kind {
         self == clip || (self.is_picture() && clip.is_picture())
     }
 
-    fn is_picture(self) -> bool {
+    pub fn is_picture(self) -> bool {
         matches!(self, Kind::Video | Kind::Image)
     }
 }
@@ -180,6 +181,11 @@ pub struct Project {
     pub name: String,
     pub composition: Composition,
     pub quantize: bool,
+    /// The main track closes its gaps, and the other clips go along with it.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub magnet: bool,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub main: Option<u32>,
     /// Bottom to top: the index is the z-order.
     pub tracks: Vec<Track>,
     pub assets: Vec<Asset>,
@@ -192,6 +198,8 @@ impl Project {
             name: name.into(),
             composition,
             quantize: true,
+            magnet: true,
+            main: None,
             tracks: Vec::new(),
             assets: Vec::new(),
             next_id: 1,
@@ -210,6 +218,11 @@ impl Project {
 
     pub fn track(&self, id: u32) -> Option<&Track> {
         self.tracks.iter().find(|t| t.id == id)
+    }
+
+    /// The index of the main track, if there is one.
+    pub fn main_track(&self) -> Option<usize> {
+        self.tracks.iter().position(|t| Some(t.id) == self.main)
     }
 
     pub fn asset(&self, id: u32) -> Option<&Asset> {
@@ -263,6 +276,12 @@ impl Project {
         ids.dedup();
         if ids.len() != count || ids.last().is_some_and(|&id| id >= self.next_id) {
             return Err("ids are not unique");
+        }
+        if self.main.is_some() {
+            let main = self.main_track().map(|t| &self.tracks[t]);
+            if !self.magnet || !main.is_some_and(|t| t.kind.is_picture() && gapless(&t.clips)) {
+                return Err("the main track has gaps");
+            }
         }
         for track in &self.tracks {
             let mut cursor = 0;

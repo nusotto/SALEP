@@ -6,7 +6,10 @@ class EditException(val code: String) : Exception(code)
 /** A project file that cannot be opened: `tooNew`, or `damaged: …`. */
 class ProjectLoadException(message: String) : Exception(message)
 
-/** The Rust core. Positions are samples; -1 stands for "nothing" or "not possible". */
+/**
+ * The Rust core. Positions are samples. An id of -1 stands for "nothing", and a position of
+ * [Long.MIN_VALUE] for "not possible".
+ */
 internal object NativeCore {
     init {
         Runtime.getRuntime().loadLibrary("salep_jni")
