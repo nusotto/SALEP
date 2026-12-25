@@ -16,6 +16,7 @@ fun FrameRate.label(locale: Locale = Locale.getDefault()): String = decimal((num
 
 /** Thousandths as they are written here, with no more figures than it takes. */
 fun decimal(thousandths: Long, locale: Locale = Locale.getDefault()): String {
+    if (thousandths < 0) return "−" + decimal(-thousandths, locale)
     val fraction = (thousandths % 1000).toString().padStart(3, '0').trimEnd('0')
     val whole = (thousandths / 1000).toString()
     return if (fraction.isEmpty()) whole else whole + DecimalFormatSymbols.getInstance(locale).decimalSeparator + fraction

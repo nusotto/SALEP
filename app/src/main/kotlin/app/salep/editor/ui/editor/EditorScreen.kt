@@ -6,10 +6,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.AndroidExternalSurface
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -41,15 +38,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -119,6 +113,11 @@ private fun Workbench(vm: EditorViewModel, view: ProjectView, modifier: Modifier
                 Panel.Text -> TextPanel(vm, view, clip, clip.style!!, space)
                 Panel.Speed -> SpeedPanel(vm, view, clip, space)
                 Panel.Sound -> SoundPanel(vm, clip, space)
+                Panel.Place -> {
+                    Overview(vm, view)
+                    PlacePanel(vm, view, clip, space)
+                }
+                Panel.Crop -> CropPanel(vm, clip, view.asset(clip.asset)!!, space)
             }
             NoticeStrip(vm)
         } else if (cut != null) {
@@ -148,15 +147,7 @@ private fun Preview(vm: EditorViewModel, view: ProjectView, modifier: Modifier) 
         BoxWithConstraints(contentAlignment = Alignment.Center) {
             val ratio = view.width / view.height.toFloat()
             AndroidExternalSurface(
-                Modifier.aspectRatio(ratio, matchHeightConstraintsFirst = maxWidth / maxHeight > ratio)
-                    .pointerInput(Unit) {
-                        detectTransformGestures { _, pan, zoom, _ -> vm.place(pan.x / size.width, pan.y / size.height, zoom) }
-                    }
-                    .pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            while (true) if (awaitPointerEvent().changes.none { it.pressed }) vm.finishPlacing()
-                        }
-                    },
+                Modifier.aspectRatio(ratio, matchHeightConstraintsFirst = maxWidth / maxHeight > ratio),
             ) {
                 onSurface { surface, width, height ->
                     vm.setSurface(surface, width, height)
@@ -165,6 +156,7 @@ private fun Preview(vm: EditorViewModel, view: ProjectView, modifier: Modifier) 
                 }
             }
         }
+        PreviewFrame(vm, view)
     }
 }
 
@@ -172,7 +164,7 @@ private fun Preview(vm: EditorViewModel, view: ProjectView, modifier: Modifier) 
 private fun Transport(vm: EditorViewModel, view: ProjectView) {
     Row(Modifier.fillMaxWidth().testTag("timecode bar").padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f)) { PlayheadTime(vm, view, Modifier.padding(start = 2.dp)) }
-        StepButton(Icons.StepBack, R.string.playhead_back, vm.playhead > 0) { vm.seek(vm.playhead - 1) }
+        StepButton(Icons.StepBack, stringResource(R.string.playhead_back), vm.playhead > 0) { vm.seek(vm.playhead - 1) }
         IconButton(vm::togglePlay, enabled = view.durationFrames > 0) {
             Icon(
                 if (vm.playing) Icons.Pause else Icons.Play,
@@ -180,40 +172,13 @@ private fun Transport(vm: EditorViewModel, view: ProjectView) {
                 Modifier.size(30.dp),
             )
         }
-        StepButton(Icons.StepForward, R.string.playhead_forward, vm.playhead < view.durationFrames) { vm.seek(vm.playhead + 1) }
+        StepButton(Icons.StepForward, stringResource(R.string.playhead_forward), vm.playhead < view.durationFrames) { vm.seek(vm.playhead + 1) }
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End) {
             IconButton(vm::undo, enabled = view.canUndo) { Icon(Icons.Undo, stringResource(R.string.undo)) }
             IconButton(vm::redo, enabled = view.canRedo) { Icon(Icons.Redo, stringResource(R.string.redo)) }
         }
     }
 }
-
-/** Takes one step, or keeps going while it is held. */
-@Composable
-private fun StepButton(icon: ImageVector, description: Int, enabled: Boolean, onStep: () -> Unit) {
-    val press = remember { MutableInteractionSource() }
-    val pressed by press.collectIsPressedAsState()
-    val step by rememberUpdatedState(onStep)
-    val patience = LocalViewConfiguration.current.longPressTimeoutMillis
-    var held by remember { mutableStateOf(false) }
-    LaunchedEffect(pressed) {
-        if (!pressed) return@LaunchedEffect
-        try {
-            delay(patience)
-            held = true
-            while (true) {
-                step()
-                delay(STEP_MS)
-            }
-        } finally {
-            held = false
-        }
-    }
-    // Letting go ends a long hold; it is not one more step.
-    IconButton({ if (!held) onStep() }, enabled = enabled, interactionSource = press) { Icon(icon, stringResource(description)) }
-}
-
-private const val STEP_MS = 60L
 
 private val pictures = arrayOf("video/*", "image/*")
 
@@ -255,6 +220,12 @@ private fun Toolbar(vm: EditorViewModel, view: ProjectView) {
             Tool(Icons.Trash, R.string.delete, R.string.delete_clip, onClick = vm::deleteSelected)
             if (view.hasSpeed(clip)) Tool(Icons.Speed, R.string.speed, R.string.speed) { vm.open(Panel.Speed) }
             if (view.hasSound(clip)) Tool(Icons.Speaker, R.string.sound, R.string.volume) { vm.open(Panel.Sound) }
+            if (view.kindOf(clip) != Kind.Audio) {
+                Tool(Icons.Place, R.string.place, R.string.place) { vm.open(Panel.Place) }
+                val on = vm.isOnKey(clip)
+                Tool(if (on) Icons.KeyOn else Icons.Key, R.string.key, if (on) R.string.key_drop else R.string.key_put, onClick = vm::toggleKey)
+            }
+            if (view.kindOf(clip).isPicture) Tool(Icons.Crop, R.string.crop, R.string.crop) { vm.open(Panel.Crop) }
             Tool(Icons.Copy, R.string.duplicate, R.string.duplicate, onClick = vm::duplicate)
             if (view.kindOf(clip) == Kind.Video && clip.speed > 0) {
                 Tool(Icons.Freeze, R.string.freeze, R.string.freeze, onClick = vm::freeze)

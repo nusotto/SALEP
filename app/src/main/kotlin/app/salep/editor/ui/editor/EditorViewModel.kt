@@ -1,5 +1,6 @@
 package app.salep.editor.ui.editor
 
+import android.graphics.Bitmap
 import android.net.Uri
 import android.view.Surface
 import androidx.annotation.StringRes
@@ -9,14 +10,17 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.salep.editor.R
+import app.salep.editor.core.Asset
+import app.salep.editor.core.CanvasBox
 import app.salep.editor.core.ClipView
 import app.salep.editor.core.Command
+import app.salep.editor.core.Crop
 import app.salep.editor.core.EditException
 import app.salep.editor.core.EditorSession
-import app.salep.editor.core.Kind
 import app.salep.editor.core.Placement
 import app.salep.editor.core.ProjectView
 import app.salep.editor.core.SAMPLE_RATE
@@ -27,9 +31,13 @@ import app.salep.editor.core.Transition
 import app.salep.editor.core.TransitionKind
 import app.salep.editor.media.MediaLibrary
 import app.salep.editor.media.PreviewEngine
+import app.salep.editor.media.measureText
 import java.io.IOException
 import kotlin.math.abs
-import kotlin.math.roundToInt
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.sin
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
@@ -109,10 +117,13 @@ class EditorViewModel(
      */
     fun goTo(x: Float): Boolean {
         val sample = timeline.sampleAt(x)
-        val cut = timeline.cutNear(sample, view)
+        val cut = cutNear(sample)
         timeline.glide { seek(if (cut != null) view.rate.sampleToFrame(cut) else view.rate.frameUnder(sample)) }
         return cut != null
     }
+
+    /** A cut, or a key of the selected clip, that is close enough to [sample] to hold on to. */
+    fun cutNear(sample: Long): Long? = timeline.cutNear(sample, view, selectedClip?.keys.orEmpty())
 
     fun togglePlay() {
         if (playing) {
@@ -430,35 +441,111 @@ class EditorViewModel(
 
     // --- Placing on the canvas ---
 
-    private var gestureFrom: Placement? = null
-    private var gestureX = 0f
-    private var gestureY = 0f
-    private var gestureScale = 1f
+    private var grip: Grip? = null
 
-    /** Moves and scales the selected picture; [dx] and [dy] are fractions of the canvas. */
-    fun place(dx: Float, dy: Float, zoom: Float) {
-        val clip = selectedClip?.takeIf { view.kindOf(it) != Kind.Audio } ?: return
-        val from = gestureFrom ?: clip.placement.also {
-            gestureFrom = it
-            gestureX = 0f
-            gestureY = 0f
-            gestureScale = 1f
-            settle()
+    /** What the picture under the finger holds on to. */
+    var holds by mutableStateOf(emptySet<Hold>())
+        private set
+
+    /** What [clip] covers of the canvas at the playhead, or null if it is not to be seen there. */
+    fun boxOf(clip: ClipView): CanvasBox? {
+        val at = timeline.originSample
+        if (view.trackOf(clip.id)?.visible != true || at !in clip.startSample until clip.endSample) return null
+        val (width, height) = clip.style?.let { measureText(it, view.width, view.height) } ?: (0 to 0)
+        return session.outline(clip.id, at, width, height)
+    }
+
+    /** The topmost clip that shows at ([x], [y]) on the canvas. */
+    private fun clipAt(x: Float, y: Float): ClipView? =
+        view.tracks.asReversed().firstNotNullOfOrNull { track -> track.clips.find { boxOf(it)?.holds(Offset(x, y)) == true } }
+
+    /** Selects what shows at ([x], [y]) on the canvas. Once more on a title opens it. */
+    fun tapAt(x: Float, y: Float) {
+        if (playing) togglePlay()
+        val clip = clipAt(x, y)
+        if (clip?.style != null && clip.id == selected) open(Panel.Text) else select(clip?.id ?: NONE)
+    }
+
+    /**
+     * Takes hold of the selected picture, or else of what shows at ([x], [y]) on the canvas.
+     * Returns whether there is anything that can be moved.
+     */
+    fun grab(x: Float, y: Float): Boolean {
+        if (playing) togglePlay()
+        val clip = selectedClip?.takeIf { boxOf(it) != null } ?: clipAt(x, y) ?: return false
+        if (!beginDrag(clip)) return false
+        grip = Grip(clip.id, placementOf(clip))
+        settle()
+        return true
+    }
+
+    /**
+     * Moves what is held by fractions of the canvas, zooms and turns it, clockwise and in degrees.
+     * Returns whether it has just caught on something.
+     */
+    fun place(dx: Float, dy: Float, zoom: Float = 1f, turn: Float = 0f): Boolean {
+        val grip = grip ?: return false
+        val before = grip.holds
+        merge(Command.SetPlacement(grip.clip, grip.move(dx, dy, zoom, turn), timeline.originSample))
+        holds = grip.holds
+        return (grip.holds - before).isNotEmpty()
+    }
+
+    fun letGo() {
+        grip = null
+        holds = emptySet()
+        settle()
+    }
+
+    /** Where [clip] was put for the moment at the playhead. */
+    fun placementOf(clip: ClipView): Placement = session.placementAt(clip.id, timeline.originSample) ?: clip.placement
+
+    fun setPlacement(placement: Placement) = merge(Command.SetPlacement(selected, placement, timeline.originSample))
+
+    fun resetPlacement() {
+        val clip = selectedClip ?: return
+        settle()
+        if (placementOf(clip) != Placement()) setPlacement(Placement())
+        if (clip.mirror) merge(Command.SetMirror(clip.id, false))
+        settle()
+    }
+
+    /** Puts the picture in the middle, just large enough to be seen whole or to leave nothing bare. */
+    fun fit(cover: Boolean) {
+        val clip = selectedClip ?: return
+        val box = session.outline(clip.id, timeline.originSample) ?: return
+        val now = placementOf(clip)
+        val angle = Math.toRadians(now.rotation / 10.0)
+        val (c, s) = abs(cos(angle)) to abs(sin(angle))
+        val (width, height) = view.width to view.height
+        val scale = now.scale * if (cover) {
+            maxOf((width * c + height * s) / box.width, (width * s + height * c) / box.height)
+        } else {
+            minOf(width / (box.width * c + box.height * s), height / (box.width * s + box.height * c))
         }
-        gestureX += dx
-        gestureY += dy
-        gestureScale *= zoom
-        val placement = from.copy(
-            x = from.x + (gestureX * 1000).roundToInt(),
-            y = from.y + (gestureY * 1000).roundToInt(),
-            scale = (from.scale * gestureScale).roundToInt(),
-        )
-        merge(Command.SetPlacement(clip.id, placement, timeline.originSample))
+        // Rather a hair too small, or too large, than the other way round.
+        val rounded = if (cover) ceil(scale - 0.01) else floor(scale + 0.01)
+        settle()
+        setPlacement(now.copy(x = MIDDLE, y = MIDDLE, scale = rounded.toInt()))
+        settle()
     }
 
-    fun finishPlacing() {
-        gestureFrom = null
+    fun mirror(on: Boolean) = run(Command.SetMirror(selected, on))
+
+    fun setCrop(crop: Crop) = merge(Command.SetCrop(selected, crop))
+
+    /** The very frame of a file that is being cropped. */
+    suspend fun still(asset: Asset, us: Long): Bitmap? = library.still(asset, us, STILL_HEIGHT, exact = true)
+
+    /** Whether the playhead is on a key of [clip]. */
+    fun isOnKey(clip: ClipView): Boolean = clip.keys.any { view.rate.sampleToFrame(it) == playhead }
+
+    fun toggleKey() {
+        val clip = selectedClip ?: return
+        run(Command.SetKey(clip.id, timeline.originSample, !isOnKey(clip)))
     }
+
+    fun seekTo(sample: Long) = seek(view.rate.sampleToFrame(sample))
 
     // --- Keeping everything in step ---
 
@@ -508,7 +595,6 @@ class EditorViewModel(
     companion object {
         const val NONE = -1
         private const val SAVE_DELAY_MS = 500L
-
-        /** How long a new transition lasts, in samples. */
+        private const val STILL_HEIGHT = 720
     }
 }

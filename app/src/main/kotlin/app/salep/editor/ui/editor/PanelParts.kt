@@ -2,6 +2,8 @@ package app.salep.editor.ui.editor
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,16 +22,26 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -44,10 +56,11 @@ import app.salep.editor.core.Kind
 import app.salep.editor.core.ProjectView
 import app.salep.editor.ui.theme.Palette
 import app.salep.editor.ui.theme.Timecode
+import kotlinx.coroutines.delay
 
 /** What can take the place of the timeline. */
 enum class Panel {
-    Text, Speed, Sound,
+    Text, Speed, Sound, Place, Crop,
     ;
 
     /** Whether there is anything to set for [clip], or without one. */
@@ -55,6 +68,8 @@ enum class Panel {
         Text -> clip.style != null
         Speed -> view.hasSpeed(clip)
         Sound -> view.hasSound(clip)
+        Place -> view.kindOf(clip) != Kind.Audio
+        Crop -> view.kindOf(clip).isPicture
     }
 }
 
@@ -104,16 +119,16 @@ internal val PanelWidth = 420.dp
 @Composable
 internal fun ValueSlider(
     name: Int, shown: String, value: Float, range: ClosedFloatingPointRange<Float>,
-    onChange: (Float) -> Unit, onDone: () -> Unit, enabled: Boolean = true,
+    onChange: (Float) -> Unit, onDone: () -> Unit, modifier: Modifier = Modifier,
 ) {
     val spoken = stringResource(name)
     Slider(
         value, onChange,
-        Modifier.widthIn(max = PanelWidth).fillMaxWidth().semantics {
+        modifier.widthIn(max = PanelWidth).fillMaxWidth().semantics {
             contentDescription = spoken
             stateDescription = shown
         },
-        enabled = enabled, valueRange = range, onValueChangeFinished = onDone,
+        valueRange = range, onValueChangeFinished = onDone,
         colors = SliderDefaults.colors(inactiveTrackColor = Palette.Line),
     )
 }
@@ -143,6 +158,34 @@ internal fun Step(text: String, description: Int, tag: String, onClick: () -> Un
     val spoken = stringResource(description)
     TextButton(onClick, Modifier.testTag(tag).semantics { contentDescription = spoken }) { Text(text, Modifier.clearAndSetSemantics { }) }
 }
+
+/** Takes one step, or keeps going while it is held. Tells whether a step is the first of its press. */
+@Composable
+internal fun StepButton(icon: ImageVector, description: String, enabled: Boolean, onStep: (first: Boolean) -> Unit) {
+    val press = remember { MutableInteractionSource() }
+    val pressed by press.collectIsPressedAsState()
+    val step by rememberUpdatedState(onStep)
+    val patience = LocalViewConfiguration.current.longPressTimeoutMillis
+    var held by remember { mutableStateOf(false) }
+    LaunchedEffect(pressed) {
+        if (!pressed) return@LaunchedEffect
+        try {
+            delay(patience)
+            held = true
+            step(true)
+            while (true) {
+                delay(STEP_MS)
+                step(false)
+            }
+        } finally {
+            held = false
+        }
+    }
+    // Letting go ends a long hold; it is not one more step.
+    IconButton({ if (!held) onStep(true) }, enabled = enabled, interactionSource = press) { Icon(icon, description) }
+}
+
+private const val STEP_MS = 60L
 
 @Composable
 internal fun Swatches(colors: List<Pair<Long, Int>>, current: Long, onPick: (Long) -> Unit) {

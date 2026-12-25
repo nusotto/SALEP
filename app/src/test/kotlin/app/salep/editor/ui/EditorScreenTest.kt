@@ -196,7 +196,7 @@ class EditorScreenTest : EditorBench() {
         show()
         clip(id).performClick()
         compose.onNodeWithContentDescription("Böl").performClick()
-        compose.onNodeWithText("Bölmek için oynatma çizgisini klibin içine getir.").assertIsDisplayed()
+        compose.onNodeWithText("Önce oynatma çizgisini klibin içine getir.").assertIsDisplayed()
         assertEquals(1, view.tracks.single().clips.size)
     }
 

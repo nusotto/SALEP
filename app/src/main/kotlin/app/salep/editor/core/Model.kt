@@ -206,7 +206,11 @@ data class Asset(
     val height: Int = 0,
     val rotation: Int = 0,
     val hasAudio: Boolean = false,
-)
+) {
+    /** Width and height as it is to be seen. */
+    val upright: Pair<Int, Int>
+        get() = (width.coerceAtLeast(1) to height.coerceAtLeast(1)).let { if (rotation % 180 == 90) it.second to it.first else it }
+}
 
 @Serializable
 data class Composition(val width: Int, val height: Int, val rate: FrameRate)
@@ -382,7 +386,10 @@ data class ClipView(
     val sourceUs: Long = 0,
     /** The cut to the clip before, if the two touch and are to be seen. */
     val cut: CutView? = null,
-)
+) {
+    /** The moment of its file that is to be seen at [sample] of the timeline. */
+    fun sourceUsAt(sample: Long): Long = sourceUs + (sample - startSample).coerceAtLeast(0) * speed * 1000 / SAMPLE_RATE
+}
 
 /** A transition can last up to [longest] frames here. */
 @Serializable

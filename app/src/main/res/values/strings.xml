@@ -146,6 +146,26 @@
     <string name="percent">%1$d%%</string>
     <string name="seconds">%1$s s</string>
 
+    <string name="place">Place</string>
+    <string name="fit">Fit</string>
+    <string name="fill">Fill</string>
+    <string name="quarter_turn">Turn 90°</string>
+    <string name="mirror">Mirror</string>
+    <string name="reset">Reset</string>
+    <string name="position_across">Position across</string>
+    <string name="position_down">Position down</string>
+    <string name="angle">Angle</string>
+    <string name="opacity">Opacity</string>
+    <string name="less_of">Less: %1$s</string>
+    <string name="more_of">More: %1$s</string>
+    <string name="key">Keyframe</string>
+    <string name="key_put">Put a keyframe</string>
+    <string name="key_drop">Take the keyframe away</string>
+    <string name="key_before">Keyframe before</string>
+    <string name="key_after">Next keyframe</string>
+    <string name="crop">Crop</string>
+    <string name="crop_free">Free</string>
+
     <string name="transition">Transition</string>
     <string name="transition_add">Add transition, %1$s</string>
     <string name="transition_at">Transition: %1$s, %2$s</string>
@@ -197,7 +217,7 @@
     <string name="missing_file">File not found</string>
     <string name="error_locked">This track is locked. Unlock it to edit its clips.</string>
     <string name="error_incompatible">This clip does not fit on that kind of track.</string>
-    <string name="error_outside_clip">Move the playhead inside the clip to split it.</string>
+    <string name="error_outside_clip">Move the playhead into the clip first.</string>
     <string name="error_full">There is no room for this on the track. A track holds up to 24 hours.</string>
     <string name="error_other">That edit is not possible here.</string>
     <string name="files_full">Android remembers only 512 files for SALEP. Each new one replaces the oldest, whose clips then go missing. Delete projects you no longer need.</string>

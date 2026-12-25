@@ -54,6 +54,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -69,8 +70,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -241,7 +242,7 @@ private fun Modifier.scrub(vm: EditorViewModel): Modifier {
             val view = vm.state.value
             val wanted = rest - delta
             val sample = (timeline.originSample + timeline.samples(wanted)).coerceAtLeast(0)
-            val cut = timeline.cutNear(sample, view)
+            val cut = vm.cutNear(sample)
             val frame = view.rate.sampleToFrame(cut ?: sample)
             val before = timeline.originSample
             if (frame != vm.playhead) {
@@ -453,6 +454,7 @@ private fun Clip(
                 )
             },
     ) {
+        if (clip.keys.isNotEmpty()) Spacer(Modifier.fillMaxSize().drawBehind { keys(timeline, clip, left(), isSelected) })
         // The name stays in sight while the start of the clip is off to the left.
         val hidden: Density.() -> Int = { (-timeline.x(timeline.start(clip))).coerceIn(0, LaneMargin.roundToPx().toLong()).toInt() }
         val side = if (isSelected) 14.dp else 8.dp
@@ -473,6 +475,24 @@ private fun Clip(
             TrimHandle(vm, clip, end = false, Modifier.align(Alignment.CenterStart).testTag("trim start"))
             TrimHandle(vm, clip, end = true, Modifier.align(Alignment.CenterEnd).testTag("trim end"))
         }
+    }
+}
+
+/** Marks the moments at which the clip is held to a place. [left] is where it is drawn from. */
+private fun DrawScope.keys(timeline: TimelineState, clip: ClipView, left: Long, strong: Boolean) {
+    val reach = 5.dp.toPx()
+    for (key in clip.keys) {
+        val x = (timeline.x(key) - left).toFloat()
+        if (x < -reach || x > size.width + reach) continue
+        val y = size.height - 8.dp.toPx()
+        val path = Path().apply {
+            moveTo(x, y - reach)
+            lineTo(x + reach, y)
+            lineTo(x, y + reach)
+            lineTo(x - reach, y)
+            close()
+        }
+        drawPath(path, Palette.OnClip, alpha = if (strong) 1f else 0.6f)
     }
 }
 

@@ -14,6 +14,7 @@ import app.salep.editor.core.Command
 import app.salep.editor.core.EditorSession
 import app.salep.editor.core.FrameRate
 import app.salep.editor.core.Kind
+import app.salep.editor.core.Placement
 import app.salep.editor.core.TextStyle
 import app.salep.editor.core.Transition
 import app.salep.editor.core.TransitionKind
@@ -152,6 +153,40 @@ class ScreenshotTest {
 
     @Test
     fun editorSpeed() = panel("editor-speed", Panel.Speed)
+
+    @Test
+    fun editorPlace() = panel("editor-place", Panel.Place)
+
+    @Test
+    fun editorCrop() = panel("editor-crop", Panel.Crop)
+
+    @Test
+    @Config(qualifiers = "tr-w360dp-h640dp-xhdpi")
+    fun editorPlaceNarrow() = panel("editor-place-narrow", Panel.Place)
+
+    @Test
+    @Config(qualifiers = "tr-w360dp-h640dp-xhdpi")
+    fun editorCropNarrow() = panel("editor-crop-narrow", Panel.Crop)
+
+    @Test
+    @Config(qualifiers = "tr-w860dp-h400dp-land-xhdpi")
+    fun editorCropSideways() = panel("editor-crop-sideways", Panel.Crop)
+
+    /** A turned picture with keys, as it is selected on the timeline and on the preview. */
+    @Test
+    fun editorPlaced() {
+        val vm = editor()
+        val clip = vm.state.value.tracks.first { it.kind == Kind.Video }.clips[0].id
+        for ((frame, turn) in listOf(20L to 0, 40L to 150, 70L to -100)) {
+            vm.run(Command.SetKey(clip, vm.state.value.rate.frameToSample(frame), true))
+            vm.run(Command.SetPlacement(clip, Placement(scale = 600, rotation = turn), vm.state.value.rate.frameToSample(frame)))
+        }
+        shoot("editor-placed", act = {
+            vm.seek(40)
+            vm.select(clip)
+            repeat(2) { vm.timeline.zoom(1.5f) }
+        }) { EditorScreen(vm, {}, {}) }
+    }
 
     @Test
     fun editorSound() = panel("editor-sound", Panel.Sound, Kind.Audio)

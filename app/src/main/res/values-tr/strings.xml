@@ -144,6 +144,26 @@
     <string name="percent">%%%1$d</string>
     <string name="seconds">%1$s s</string>
 
+    <string name="place">Yerleşim</string>
+    <string name="fit">Sığdır</string>
+    <string name="fill">Doldur</string>
+    <string name="quarter_turn">90° çevir</string>
+    <string name="mirror">Ayna</string>
+    <string name="reset">Sıfırla</string>
+    <string name="position_across">Yatay konum</string>
+    <string name="position_down">Dikey konum</string>
+    <string name="angle">Açı</string>
+    <string name="opacity">Opaklık</string>
+    <string name="less_of">Azalt: %1$s</string>
+    <string name="more_of">Artır: %1$s</string>
+    <string name="key">Anahtar kare</string>
+    <string name="key_put">Anahtar kare koy</string>
+    <string name="key_drop">Anahtar kareyi kaldır</string>
+    <string name="key_before">Önceki anahtar kare</string>
+    <string name="key_after">Sonraki anahtar kare</string>
+    <string name="crop">Kırp</string>
+    <string name="crop_free">Serbest</string>
+
     <string name="transition">Geçiş</string>
     <string name="transition_add">Geçiş ekle, %1$s</string>
     <string name="transition_at">Geçiş: %1$s, %2$s</string>
@@ -195,7 +215,7 @@
     <string name="missing_file">Dosya bulunamadı</string>
     <string name="error_locked">Bu kanal kilitli. Kliplerini düzenlemek için kilidini aç.</string>
     <string name="error_incompatible">Bu klip o türde bir kanala konamaz.</string>
-    <string name="error_outside_clip">Bölmek için oynatma çizgisini klibin içine getir.</string>
+    <string name="error_outside_clip">Önce oynatma çizgisini klibin içine getir.</string>
     <string name="error_full">Kanalda buna yer yok. Bir kanal en çok 24 saat sürer.</string>
     <string name="error_other">Bu düzenleme burada yapılamıyor.</string>
     <string name="files_full">Android, SALEP için en çok 512 dosya hatırlar. Her yeni dosya en eskisinin yerini alır ve onun klipleri bulunamaz. Gerek duymadığın projeleri sil.</string>

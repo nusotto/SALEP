@@ -29,6 +29,8 @@ impl Editor {
     pub fn apply(&mut self, command: Command, merge: bool) -> Result<Option<u32>, EditError> {
         let (next, result) = apply(&self.project, command)?;
         if next == self.project {
+            // It still ends the step before, or the rest of the gesture would join that one.
+            self.open &= merge;
             return Ok(result);
         }
         let before = std::mem::replace(&mut self.project, next);
@@ -131,5 +133,18 @@ mod tests {
             steps += 1;
         }
         assert_eq!((steps, e.project().tracks.len()), (100, 30));
+    }
+
+    #[test]
+    fn a_gesture_that_begins_without_a_change_is_a_step_of_its_own() {
+        let mut e = editor();
+        let clip = e.apply(InsertText { style: style("a"), track: None, at: 0 }, false).unwrap().unwrap();
+        let moved = |x| SetPlacement { clip, placement: Placement { x, ..Placement::default() }, at: 0 };
+        e.apply(moved(500), false).unwrap();
+        e.apply(moved(600), true).unwrap();
+        e.apply(moved(700), true).unwrap();
+        assert!(e.undo());
+        assert!(e.project().find_clip(clip).is_some(), "only the move is taken back");
+        assert_eq!(e.project().placement_at(clip, 0), Some(Placement::default()));
     }
 }

@@ -323,10 +323,10 @@ class TransitionScreenTest {
         show()
         compose.onNodeWithTag("clip ${clips[1]}").performClick()
         compose.runOnIdle { vm.seek(110) }
-        said("Bu klibin kesimine geçiş koy").performClick()
+        said("Bu klibin kesimine geçiş koy").performScrollTo().performClick()
         assertEquals(clips[2], vm.editedCut)
         compose.runOnIdle { vm.closeCut(); vm.select(clips[1]); vm.seek(70) }
-        said("Bu klibin kesimine geçiş koy").performClick()
+        said("Bu klibin kesimine geçiş koy").performScrollTo().performClick()
         assertEquals(clips[1], vm.editedCut)
     }
 

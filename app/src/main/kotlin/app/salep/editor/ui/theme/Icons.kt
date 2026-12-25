@@ -11,6 +11,8 @@ import androidx.compose.ui.unit.dp
 /** The app's own line icons on a 24-unit grid; no icon library is shipped. */
 object Icons {
     val Back = line("M15 5l-7 7 7 7")
+    val Forward = line("M9 5l7 7-7 7")
+    val Minus = line("M5 12h14")
     val Plus = line("M12 5v14M5 12h14")
     val Undo = line("M8 5L4 9l4 4M4 9h10a5 5 0 0 1 0 10h-3")
     val Redo = line("M16 5l4 4-4 4M20 9H10a5 5 0 0 0 0 10h3")
@@ -43,6 +45,10 @@ object Icons {
     val Detach = line("M4 5h16v6H4zM5 16v2M8.500 14.500v5M12 15.500v3M15.500 14v6M19 16v2")
     val Magnet = line("M6 5v7a6 6 0 0 0 12 0V5h-4v7a2 2 0 0 1-4 0V5zM6 8.500h4M14 8.500h4")
     val Layer = line("M12 4l8 4.500-8 4.500-8-4.500zM4 13l8 4.500 8-4.500")
+    val Place = line("M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5M12 9v6M9 12h6")
+    val Key = line("M12 4.500l6.500 7.500-6.500 7.500L5.500 12z")
+    val KeyOn = solid("M12 4.500l6.500 7.500-6.500 7.500L5.500 12z")
+    val Crop = line("M7 3v14h14M3 7h14v14")
     val Wave = line("M4 10v4M8 7v10M12 4v16M16 8v8M20 10v4")
 
     private fun line(path: String) = icon(path, filled = false)
