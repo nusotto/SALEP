@@ -59,4 +59,28 @@ class ProjectStoreTest {
         assertEquals(listOf("good"), store.list().map { it.id })
         assertEquals("{ half a fi", store.read("bad"))
     }
+
+    @Test
+    fun `another name changes nothing else, not even the order`() {
+        val store = ProjectStore(folder.root)
+        store.write("old", project("Eski"))
+        store.write("new", project("Yeni"))
+        File(folder.root, "old.salep").setLastModified(1000)
+        store.rename("old", "Boğaz \"turu\" 🎬")
+        assertEquals(project("Boğaz \"turu\" 🎬"), store.read("old"))
+        assertEquals(listOf("new", "old"), store.list().map { it.id })
+    }
+
+    @Test
+    fun `a copy is a project of its own`() {
+        val store = ProjectStore(folder.root)
+        store.write("a", project("Asıl"))
+        val copy = store.copy("a", "Asıl (kopya)")
+        store.delete("a")
+        assertEquals(listOf(copy to "Asıl (kopya)"), store.list().map { it.id to it.name })
+        assertEquals(project("Asıl (kopya)"), store.read(copy))
+        store.write("bad", "{ half a fi")
+        assertThrows(IOException::class.java) { store.rename("bad", "x") }
+        assertEquals("{ half a fi", store.read("bad"))
+    }
 }

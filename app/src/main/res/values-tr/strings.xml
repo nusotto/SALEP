@@ -50,7 +50,7 @@
     <string name="export_place">Movies/SALEP klasöründe bulabilirsin.</string>
     <string name="export_not_done">Video hazırlanamadı</string>
     <string name="export_failed">Cihazda yeterli boş yer olduğundan emin olup yeniden dene.</string>
-    <string name="export_too_big">Bu cihaz bu boyutta video oluşturamıyor. Daha düşük çözünürlüklü bir projeyle dene.</string>
+    <string name="export_too_big">Bu cihaz bu boyutta video oluşturamıyor. Dışa aktarırken daha düşük bir çözünürlük seç.</string>
     <string name="export_missing">Bazı dosyalar bulunamıyor. Kliplerini sil ya da dosyaları yerine koy, sonra yeniden dışa aktar.</string>
     <string name="export_unreadable">Bir klibin dosyası okunamadı. Klibi silip ya da yeniden ekleyip tekrar dışa aktar.</string>
     <string name="export_stopped">Android, çıktının arka planda sürmesine izin vermedi. SALEP açıkken yeniden dışa aktar.</string>
@@ -223,6 +223,18 @@
     <string name="motion_float">Süzülme</string>
     <string name="motion_blink">Yanıp sönme</string>
     <string name="motion_turn">Dönme</string>
+
+    <string name="canvas">Tuval</string>
+    <string name="project_menu">%1$s: seçenekler</string>
+    <string name="rename">Yeniden adlandır</string>
+    <string name="copy">Kopyala</string>
+    <string name="copy_of">%1$s (kopya)</string>
+    <string name="save">Kaydet</string>
+    <string name="quality">Kalite</string>
+    <string name="quality_low">Düşük</string>
+    <string name="quality_usual">Önerilen</string>
+    <string name="quality_high">Yüksek</string>
+    <string name="film_details">%1$d × %2$d, %3$s fps, yaklaşık %4$s</string>
 
     <string name="transition">Geçiş</string>
     <string name="transition_add">Geçiş ekle, %1$s</string>

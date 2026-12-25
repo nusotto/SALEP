@@ -28,6 +28,7 @@ import app.salep.editor.ui.home.NewProject
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -111,6 +112,21 @@ class AppModel @JvmOverloads constructor(
         releaseFiles()
     }
 
+    fun rename(project: ProjectSummary, name: String) = keep { store.rename(project.id, name) }
+
+    fun copy(project: ProjectSummary) = keep {
+        store.copy(project.id, getApplication<Application>().getString(R.string.copy_of, project.name))
+    }
+
+    private fun keep(change: () -> Unit) {
+        try {
+            change()
+        } catch (_: IOException) {
+            problem = R.string.save_failed
+        }
+        refresh()
+    }
+
     fun delete(project: ProjectSummary) {
         store.delete(project.id)
         refresh()
@@ -140,8 +156,12 @@ class AppModel @JvmOverloads constructor(
         editor = ViewModelProvider.create(open, factory)[EditorViewModel::class]
     }
 
+    private var listing: Job? = null
+
     private fun refresh() {
-        viewModelScope.launch { projects = withContext(Dispatchers.IO) { store.list() } }
+        // An older look at the files may take longer than this one.
+        listing?.cancel()
+        listing = viewModelScope.launch { projects = withContext(Dispatchers.IO) { store.list() } }
     }
 
     override fun onCleared() = open.clear()

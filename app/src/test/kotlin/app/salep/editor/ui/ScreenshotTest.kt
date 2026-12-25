@@ -7,10 +7,14 @@ import android.net.Uri
 import android.os.Looper
 import android.view.Surface
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
 import app.salep.editor.core.Asset
 import app.salep.editor.core.Command
 import app.salep.editor.core.EditorSession
@@ -27,6 +31,8 @@ import app.salep.editor.media.MediaLibrary
 import app.salep.editor.media.PreviewEngine
 import app.salep.editor.ui.editor.EditorScreen
 import app.salep.editor.ui.editor.EditorViewModel
+import app.salep.editor.ui.editor.FilmChoice
+import app.salep.editor.ui.editor.FilmForm
 import app.salep.editor.ui.editor.Panel
 import app.salep.editor.ui.home.HomeScreen
 import app.salep.editor.ui.home.NewProjectScreen
@@ -111,12 +117,12 @@ class ScreenshotTest {
                 ProjectSummary("b", "Tarif: salep", 1080, 1920, FrameRate(30, 1), 1342),
                 ProjectSummary("c", "Kare deneme", 1080, 1080, FrameRate(24_000, 1001), 0),
             ),
-            {}, {}, {},
+            {}, {}, { _, _ -> }, {}, {},
         )
     }
 
     @Test
-    fun homeEmpty() = shoot("home-empty") { HomeScreen(emptyList(), {}, {}, {}) }
+    fun homeEmpty() = shoot("home-empty") { HomeScreen(emptyList(), {}, {}, { _, _ -> }, {}, {}) }
 
     @Test
     fun newProject() = shoot("new-project") { NewProjectScreen("Proje 4", {}, {}) }
@@ -146,6 +152,19 @@ class ScreenshotTest {
             val at = (from + it) / 100.0
             ((0.35 + 0.3 * abs(sin(at * 3.1)) + 0.3 * abs(sin(at * 17.0)) * abs(sin(at * 0.7))) * 255).toInt().toByte()
         }
+    }
+
+    @Test
+    fun editorCanvas() {
+        val vm = editor(Scenes)
+        shoot("editor-canvas", act = { vm.seek(30); vm.setCanvas(1080, 1350); vm.open(Panel.Canvas) }) { EditorScreen(vm, {}, {}) }
+    }
+
+    @Test
+    @Config(qualifiers = "tr-w360dp-h640dp-xhdpi")
+    fun film() {
+        val view = editor().state.value
+        shoot("film") { Box(Modifier.padding(24.dp)) { FilmForm(view, FilmChoice(edge = 1440), {}, {}, {}) } }
     }
 
     @Test

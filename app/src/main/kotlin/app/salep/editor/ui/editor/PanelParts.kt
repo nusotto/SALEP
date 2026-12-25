@@ -60,17 +60,17 @@ import kotlinx.coroutines.delay
 
 /** What can take the place of the timeline. */
 enum class Panel {
-    Text, Speed, Sound, Place, Motion, Crop, Stickers,
+    Text, Speed, Sound, Place, Motion, Crop, Stickers, Canvas,
     ;
 
     /** Whether there is anything to set for [clip], or without one. */
-    fun fits(view: ProjectView, clip: ClipView?): Boolean = if (clip == null) this == Stickers else when (this) {
+    fun fits(view: ProjectView, clip: ClipView?): Boolean = if (clip == null) this == Stickers || this == Canvas else when (this) {
         Text -> clip.style != null
         Speed -> view.hasSpeed(clip)
         Sound -> view.hasSound(clip)
         Place, Motion -> view.kindOf(clip) != Kind.Audio
         Crop -> view.kindOf(clip).isPicture
-        Stickers -> false
+        Stickers, Canvas -> false
     }
 }
 

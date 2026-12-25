@@ -24,6 +24,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -32,6 +35,7 @@ import app.salep.editor.media.Exporter
 import app.salep.editor.ui.editor.EditorScreen
 import app.salep.editor.ui.editor.EditorViewModel
 import app.salep.editor.ui.editor.ExportDialog
+import app.salep.editor.ui.editor.FilmDialog
 import app.salep.editor.ui.home.HomeScreen
 import app.salep.editor.ui.home.NewProjectScreen
 import app.salep.editor.ui.theme.Palette
@@ -63,7 +67,7 @@ internal fun App(model: AppModel) {
             val number = projects.orEmpty().size + 1
             NewProjectScreen(stringResource(R.string.project_name, number), { model.creating = false }, model::create)
         }
-        projects != null -> HomeScreen(projects, { model.creating = true }, { model.edit(it.id) }, model::delete)
+        projects != null -> HomeScreen(projects, { model.creating = true }, { model.edit(it.id) }, model::rename, model::copy, model::delete)
     }
     model.problem?.let { problem ->
         AlertDialog(
@@ -90,14 +94,20 @@ private fun LeaveDialog(onStay: () -> Unit, onLeave: () -> Unit) {
 private fun Editor(editor: EditorViewModel, onClose: () -> Unit) {
     val context = LocalContext.current
     val export by Exporter.state.collectAsStateWithLifecycle()
-    fun start() = editor.export { project, json -> Exporter.start(context.applicationContext, project, json) }
+    val project by editor.state.collectAsStateWithLifecycle()
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    fun start() = editor.export { project, json -> Exporter.start(context.applicationContext, project, json, editor.film.of(project)) }
     // The export runs either way; the permission only decides whether its notification shows.
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { start() }
 
     BackHandler(onBack = onClose)
-    EditorScreen(editor, onClose, onExport = {
-        if (context.maySendNotifications()) start() else ask.launch(Manifest.permission.POST_NOTIFICATIONS)
-    })
+    EditorScreen(editor, onClose, onExport = { choosing = true })
+    if (choosing) {
+        FilmDialog(project, editor.film, { editor.film = it }, onDismiss = { choosing = false }) {
+            choosing = false
+            if (context.maySendNotifications()) start() else ask.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     LaunchedEffect(export is ExportState.Running) { editor.rest(export is ExportState.Running) }
     ExportDialog(
         export,

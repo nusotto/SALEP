@@ -3,10 +3,13 @@ package app.salep.editor
 import android.app.Application
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.SavedStateHandle
 import app.salep.editor.core.EditorSession
 import app.salep.editor.core.FrameRate
@@ -78,5 +81,71 @@ class AppTest {
         assertNull(model.editor)
         makeRoom()
         assertEquals(0, tracks())
+    }
+
+    private fun home(vararg names: String) {
+        model = AppModel(app, SavedStateHandle(), newEngine = { StillEngine() })
+        compose.setContent { SalepTheme { App(model) } }
+        for (name in names) compose.runOnIdle { model.create(NewProject(name, 640, 360, FrameRate(30, 1))); model.close() }
+        compose.waitForIdle()
+        settle { model.projects?.size == names.size }
+    }
+
+    /** Waits for files to be read, which happens on another thread. */
+    private fun settle(done: () -> Boolean) {
+        val end = System.nanoTime() + 10_000_000_000
+        while (!done()) {
+            check(System.nanoTime() < end) { "It never came" }
+            Thread.sleep(5)
+            compose.waitForIdle()
+        }
+    }
+
+    private fun choose(project: String, what: String) {
+        compose.onNodeWithContentDescription("$project: seçenekler").performClick()
+        compose.onNodeWithText(what).performClick()
+        compose.waitForIdle()
+    }
+
+    private fun names() = ProjectStore(folder).list().map { it.name }.toSet()
+
+    @Test
+    fun `a project gets another name`() {
+        home("Deneme", "Öteki")
+        choose("Deneme", "Yeniden adlandır")
+        compose.onNodeWithTag("new name").performTextReplacement("  ")
+        compose.onNodeWithText("Kaydet").assertIsNotEnabled()
+        compose.onNodeWithTag("new name").performTextReplacement("Boğaz turu ")
+        compose.onNodeWithText("Kaydet").performClick()
+        compose.waitForIdle()
+        assertEquals(setOf("Boğaz turu", "Öteki"), names())
+        settle { model.projects!!.any { it.name == "Boğaz turu" } }
+    }
+
+    @Test
+    fun `a project is copied`() {
+        home("Deneme")
+        choose("Deneme", "Kopyala")
+        assertEquals(setOf("Deneme", "Deneme (kopya)"), names())
+    }
+
+    @Test
+    fun `a project is deleted once that is sure`() {
+        home("Deneme")
+        choose("Deneme", "Sil")
+        assertEquals(setOf("Deneme"), names())
+        compose.onNodeWithText("Sil").performClick()
+        compose.waitForIdle()
+        assertEquals(emptySet<String>(), names())
+    }
+
+    @Test
+    fun `a disk without room keeps the old name and says so`() {
+        home("Deneme")
+        fill()
+        choose("Deneme", "Kopyala")
+        assertNotNull(model.problem)
+        makeRoom()
+        assertEquals(setOf("Deneme"), names())
     }
 }

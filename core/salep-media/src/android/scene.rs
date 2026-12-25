@@ -90,8 +90,8 @@ struct Video {
 #[derive(PartialEq)]
 enum Subject {
     Picture(u32),
-    /// How much finer than the canvas, and after how many of its letters it breaks off.
-    Text(TextStyle, u32, Option<u32>),
+    /// The canvas it is for, how much finer than that, and after how many letters it breaks off.
+    Text(TextStyle, (u32, u32), u32, Option<u32>),
 }
 
 enum Texture {
@@ -231,7 +231,7 @@ impl Scene {
                     self.still(p, Subject::Picture(asset));
                 }
                 LayerSource::Text(style) => {
-                    let subject = text(style, &layer.pose, self.zoom);
+                    let subject = text(style, p.composition.size(), &layer.pose, self.zoom);
                     self.still(p, subject);
                 }
             }
@@ -294,7 +294,7 @@ impl Scene {
                 Some(DrawItem { quad, texture, external: false, uv: cut(WHOLE, crop, mirror), opacity })
             }
             LayerSource::Text(style) => {
-                let subject = text(style.clone(), &pose, self.zoom);
+                let subject = text(style.clone(), canvas, &pose, self.zoom);
                 let (texture, size, detail) = self.finished(p, subject)?;
                 // The extra detail does not make it any larger.
                 let quad = place(canvas, size, pose).shrink(detail);
@@ -468,7 +468,8 @@ impl Scene {
                     still::decode(&file, limit)
                 }))
             }
-            Subject::Text(style, scale, letters) => match host.text(style, canvas, *scale, *letters) {
+            Subject::Text(style, canvas, scale, letters) => match host.text(style, *canvas, *scale, *letters)
+            {
                 Some(text) => self.upload(Ok(text.pixels), text.detail),
                 None => Texture::Failed,
             },
@@ -522,14 +523,14 @@ impl Drop for Scene {
 }
 
 /// What to draw of a title: finer when it is shown enlarged, and only as far as it is written.
-fn text(style: TextStyle, pose: &Pose, zoom: f32) -> Subject {
+fn text(style: TextStyle, canvas: (u32, u32), pose: &Pose, zoom: f32) -> Subject {
     let finer = match pose.scale * zoom {
         ..=1000.0 => 1,
         ..=2000.0 => 2,
         _ => 4,
     };
     let letters = pose.written.map(|part| (part * style.text.chars().count() as f32).round() as u32);
-    Subject::Text(style, finer, letters)
+    Subject::Text(style, canvas, finer, letters)
 }
 
 fn in_background<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Loading<T> {

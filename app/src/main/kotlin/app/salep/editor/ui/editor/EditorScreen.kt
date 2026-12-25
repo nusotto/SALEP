@@ -120,6 +120,7 @@ private fun Workbench(vm: EditorViewModel, view: ProjectView, modifier: Modifier
                 Panel.Motion -> MotionPanel(vm, view, clip!!, space)
                 Panel.Crop -> CropPanel(vm, clip!!, view.asset(clip.asset)!!, space)
                 Panel.Stickers -> StickerPanel(vm, space)
+                Panel.Canvas -> CanvasPanel(vm, view, space)
             }
             NoticeStrip(vm)
         } else if (cut != null) {
@@ -216,6 +217,7 @@ private fun Toolbar(vm: EditorViewModel, view: ProjectView) {
             val text = stringResource(R.string.new_text)
             Tool(Icons.Text, R.string.add_text_short, R.string.add_text) { vm.addText(text) }
             Tool(Icons.Sticker, R.string.sticker, R.string.add_sticker) { vm.open(Panel.Stickers) }
+            Tool(Icons.Canvas, R.string.canvas, R.string.canvas) { vm.open(Panel.Canvas) }
             AddTrack(vm)
         } else {
             if (clip.style != null) Tool(Icons.Pencil, R.string.edit_text_short, R.string.edit_text) { vm.open(Panel.Text) }

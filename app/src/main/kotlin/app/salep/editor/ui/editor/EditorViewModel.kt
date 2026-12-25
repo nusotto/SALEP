@@ -18,6 +18,7 @@ import app.salep.editor.core.Asset
 import app.salep.editor.core.CanvasBox
 import app.salep.editor.core.ClipView
 import app.salep.editor.core.Command
+import app.salep.editor.core.Composition
 import app.salep.editor.core.Crop
 import app.salep.editor.core.Cycle
 import app.salep.editor.core.CycleKind
@@ -65,6 +66,9 @@ class EditorViewModel(
     /** While an export needs the decoders. */
     private var resting by mutableStateOf(false)
     internal val art = ClipArt(library, viewModelScope) { playing || resting }
+
+    /** What kind of film to make of it. */
+    var film by mutableStateOf(FilmChoice())
 
     /** The current frame. Changes only through [seek] and while playing. */
     var playhead by mutableLongStateOf(0L)
@@ -262,6 +266,11 @@ class EditorViewModel(
     fun toggleMagnet() {
         run(Command.SetMagnet(!view.magnet))
         notice = Notice(if (view.magnet) R.string.magnet_on else R.string.magnet_off)
+    }
+
+    /** Gives the canvas another size. What lies on it is fitted anew. */
+    fun setCanvas(width: Int, height: Int) {
+        if (width != view.width || height != view.height) run(Command.UpdateComposition(Composition(width, height, view.rate)))
     }
 
     fun setTrack(track: Int, flag: TrackFlag, on: Boolean) = run(Command.SetTrack(track, flag, on))

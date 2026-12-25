@@ -48,6 +48,7 @@ object Icons {
     val Place = line("M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5M12 9v6M9 12h6")
     val Key = line("M12 4.500l6.500 7.500-6.500 7.500L5.500 12z")
     val KeyOn = solid("M12 4.500l6.500 7.500-6.500 7.500L5.500 12z")
+    val Canvas = line("M4 7h16v10H4zM8 3h8M8 21h8")
     val Motion = line("M3 8h6M3 12h4M3 16h6M12 6h9v12h-9z")
     val Sticker = line("M13 21a9 9 0 1 1 8-8zM13 21v-4a4 4 0 0 1 4-4h4M9 10v.5M15 10v.5")
     val Crop = line("M7 3v14h14M3 7h14v14")

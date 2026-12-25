@@ -51,15 +51,15 @@ import androidx.compose.ui.unit.dp
 import app.salep.editor.R
 import app.salep.editor.core.FrameRate
 import app.salep.editor.core.canvasSize
+import app.salep.editor.ui.MAX_EDGE
+import app.salep.editor.ui.aspects
+import app.salep.editor.ui.edgeLabel
+import app.salep.editor.ui.edges
 import app.salep.editor.ui.label
 import app.salep.editor.ui.theme.Icons
 import app.salep.editor.ui.theme.Palette
 
 data class NewProject(val name: String, val width: Int, val height: Int, val rate: FrameRate)
-
-private val aspects = listOf(16 to 9, 9 to 16, 1 to 1, 4 to 5, 4 to 3, 21 to 9)
-private val edges = listOf(480, 720, 1080, 1440, 2160)
-private const val MAX_EDGE = 4096
 
 @Composable
 fun NewProjectScreen(defaultName: String, onBack: () -> Unit, onCreate: (NewProject) -> Unit) {
@@ -106,7 +106,7 @@ fun NewProjectScreen(defaultName: String, onBack: () -> Unit, onCreate: (NewProj
             Choice(stringResource(R.string.resolution)) {
                 edges.forEach {
                     Option(selected = edge == it, tag = "edge $it", onClick = { edge = it }) {
-                        Text(if (it == 2160) "4K" else "${it}p", style = MaterialTheme.typography.labelLarge)
+                        Text(edgeLabel(it), style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }
