@@ -31,7 +31,9 @@ pub fn style(text: &str) -> TextStyle {
 
 impl Project {
     pub fn run(&mut self, c: Command) -> Result<Option<u32>, EditError> {
-        apply(self, c)
+        let (next, id) = apply(self, c)?;
+        *self = next;
+        Ok(id)
     }
 
     pub fn add_track(&mut self, kind: Kind) -> u32 {

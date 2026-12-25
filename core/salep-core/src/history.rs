@@ -27,11 +27,11 @@ impl Editor {
     /// Applies a command. With `merge` it joins the previous step, so that a whole gesture undoes
     /// at once.
     pub fn apply(&mut self, command: Command, merge: bool) -> Result<Option<u32>, EditError> {
-        let before = self.project.clone();
-        let result = apply(&mut self.project, command)?;
-        if self.project == before {
+        let (next, result) = apply(&self.project, command)?;
+        if next == self.project {
             return Ok(result);
         }
+        let before = std::mem::replace(&mut self.project, next);
         if !(merge && self.open) {
             if self.undo.len() == MAX_STEPS {
                 self.undo.pop_front();

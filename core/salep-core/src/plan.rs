@@ -1,6 +1,7 @@
 //! What to draw and what to play at a given moment. Preview and export both work from this.
 
 use crate::model::{Clip, Content, Kind, Placement, Project, TextStyle, Track};
+use crate::retime::NORMAL_SPEED;
 use crate::time::SAMPLE_RATE;
 use crate::transition::TransitionKind;
 
@@ -86,8 +87,9 @@ fn layer(p: &Project, clip: &Clip, frame: i64) -> Option<Layer> {
 /// A transition shows clips beyond their ends. Where the source has nothing more, its first or
 /// last picture stands still.
 fn source_time(p: &Project, clip: &Clip, frame: i64) -> i64 {
-    let last = p.source_len(clip).map_or(0, |n| n - 1);
-    p.rate().frame_to_us((clip.source_in + frame - clip.start).clamp(0, last))
+    let k = frame - clip.start;
+    let k = p.reach(clip).map_or(k, |r| k.clamp(-r.back, r.ahead - 1));
+    p.rate().thousandths_to_us(clip.position(k))
 }
 
 /// A clip that is about to come into the picture.
@@ -229,6 +231,9 @@ fn continues(a: &Segment, b: &Segment) -> bool {
 
 fn sound_of(p: &Project, track: &Track, clip: &Clip) -> Option<Segment> {
     let Content::Media { asset: id } = clip.content else { return None };
+    if clip.speed != NORMAL_SPEED {
+        return None;
+    }
     let asset = p.asset(id)?;
     let (start, end) = (p.to_sample(track, clip.start), p.to_sample(track, clip.end()));
     let source_in = match asset.kind {

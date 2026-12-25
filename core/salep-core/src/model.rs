@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::composition::Composition;
 use crate::edit::{FAR_SAMPLE, MAX_SAMPLE};
+use crate::retime::{MAX_SPEED, MIN_SPEED, NORMAL_SPEED};
 use crate::time::{FrameRate, SAMPLE_RATE};
 use crate::transition::Transition;
 
@@ -52,8 +53,15 @@ pub struct Clip {
     pub id: u32,
     pub start: i64,
     pub len: i64,
-    /// Offset of the first shown unit inside the source, in the unit of the track.
+    /// Where in the source it sets out, in the unit of the track.
     pub source_in: i64,
+    /// How many units it is on from there where it begins. Always 0 at normal speed, where
+    /// `source_in` moves instead.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub run: i64,
+    /// How much of the source goes by, in thousandths; a still picture of it has 0.
+    #[serde(default = "normal_speed", skip_serializing_if = "is_normal_speed")]
+    pub speed: u32,
     pub content: Content,
     pub placement: Placement,
     /// How the picture passes over from the clip before, which this one then has to touch.
@@ -62,9 +70,36 @@ pub struct Clip {
 }
 
 impl Clip {
+    /// One unit of `content` from its start, for a project to make something of.
+    pub fn new(content: Content) -> Self {
+        Self {
+            id: 0,
+            start: 0,
+            len: 1,
+            source_in: 0,
+            run: 0,
+            speed: NORMAL_SPEED,
+            content,
+            placement: Placement::default(),
+            transition: None,
+        }
+    }
+
     pub fn end(&self) -> i64 {
         self.start + self.len
     }
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+fn normal_speed() -> u32 {
+    NORMAL_SPEED
+}
+
+fn is_normal_speed(speed: &u32) -> bool {
+    *speed == NORMAL_SPEED
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +202,12 @@ impl Project {
         self.composition.rate()
     }
 
+    pub(crate) fn new_id(&mut self) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
     pub fn track(&self, id: u32) -> Option<&Track> {
         self.tracks.iter().find(|t| t.id == id)
     }
@@ -236,10 +277,17 @@ impl Project {
                 if clip.len < 1 || clip.len > FAR_SAMPLE || clip.start > FAR_SAMPLE {
                     return Err("clip length out of range");
                 }
-                let source = self.source_len(clip);
-                let inside = source.map_or(clip.source_in == 0, |n| {
-                    clip.source_in >= 0 && clip.source_in <= n && clip.len <= n - clip.source_in
-                });
+                if clip.speed != 0 && !(MIN_SPEED..=MAX_SPEED).contains(&clip.speed) {
+                    return Err("speed out of range");
+                }
+                if !(0..=FAR_SAMPLE).contains(&clip.source_in) || clip.run.abs() > FAR_SAMPLE {
+                    return Err("clip outside its source");
+                }
+                let inside = match (self.reach(clip), self.source_len(clip)) {
+                    (Some(reach), _) => reach.back >= 0 && clip.len <= reach.ahead,
+                    (None, Some(n)) => clip.source_in < n && clip.run == 0,
+                    (None, None) => (clip.source_in, clip.run, clip.speed) == (0, 0, NORMAL_SPEED),
+                };
                 if !inside {
                     return Err("clip outside its source");
                 }

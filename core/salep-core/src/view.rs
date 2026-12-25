@@ -49,6 +49,7 @@ struct ClipView<'a> {
     asset: Option<u32>,
     style: Option<&'a TextStyle>,
     placement: Placement,
+    speed: u32,
     /// The cut to the clip before, where a transition can go.
     cut: Option<CutView>,
 }
@@ -110,6 +111,7 @@ pub fn view(editor: &Editor) -> String {
                     asset,
                     style,
                     placement: c.placement,
+                    speed: c.speed,
                     cut: cut_view(p, t, i),
                 }
             })
@@ -156,6 +158,7 @@ mod tests {
         assert_eq!((c["id"].as_u64(), c["startSample"].as_i64()), (Some(clip as u64), Some(8008)));
         assert_eq!(c["endSample"], ntsc().frame_to_sample(5 + 59));
         assert_eq!(c["asset"], asset);
+        assert_eq!(c["speed"], 1000);
         assert_eq!(v["tracks"][1]["clips"][0]["style"]["text"], "a");
     }
 

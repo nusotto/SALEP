@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::composition::Composition;
 use crate::model::{Asset, Clip, Content, Kind, Placement, Project, TextStyle, Track};
 use crate::place::nearest_gap;
+use crate::retime;
 use crate::time::{FrameRate, SAMPLE_RATE};
 use crate::transition::Transition;
 
@@ -18,7 +19,7 @@ pub const MAX_SAMPLE: i64 = 24 * 3600 * SAMPLE_RATE;
 /// for every calculation.
 pub const FAR_SAMPLE: i64 = 100 * MAX_SAMPLE;
 /// Length of a new still or title.
-const STILL_SAMPLES: i64 = 3 * SAMPLE_RATE;
+pub(crate) const STILL_SAMPLES: i64 = 3 * SAMPLE_RATE;
 /// A nudge on a sample-accurate track moves one millisecond.
 const NUDGE_SAMPLES: i64 = SAMPLE_RATE / 1000;
 
@@ -91,6 +92,19 @@ pub enum Command {
         clip: u32,
         placement: Placement,
     },
+    /// In thousandths: 500 is slow motion, half as fast.
+    SetSpeed {
+        clip: u32,
+        speed: u32,
+    },
+    /// Puts a still of the picture at `at` in between.
+    Freeze {
+        clip: u32,
+        at: i64,
+    },
+    Duplicate {
+        clip: u32,
+    },
     /// How the picture passes over to `clip`; none for a plain cut.
     SetTransition {
         clip: u32,
@@ -142,13 +156,14 @@ impl EditError {
     }
 }
 
-type Result<T> = std::result::Result<T, EditError>;
+pub(crate) type Result<T> = std::result::Result<T, EditError>;
 
-/// Applies `command`; the result is the id of the track, asset or clip it made or changed.
-pub fn apply(p: &mut Project, command: Command) -> Result<Option<u32>> {
-    let result = change(p, command)?;
-    drop_loose_transitions(p);
-    Ok(result)
+/// The project after `command`, and the id of the track, asset or clip that made or changed.
+pub fn apply(p: &Project, command: Command) -> Result<(Project, Option<u32>)> {
+    let mut next = p.clone();
+    let result = change(&mut next, command)?;
+    drop_loose_transitions(&mut next);
+    Ok((next, result))
 }
 
 fn change(p: &mut Project, command: Command) -> Result<Option<u32>> {
@@ -191,7 +206,7 @@ fn change(p: &mut Project, command: Command) -> Result<Option<u32>> {
             if asset.kind == Kind::Text || (asset.kind != Kind::Image && asset.duration_us <= 0) {
                 return Err(EditError::Invalid);
             }
-            let id = new_id(p);
+            let id = p.new_id();
             p.assets.push(Asset { id, ..asset });
             Ok(Some(id))
         }
@@ -221,15 +236,13 @@ fn change(p: &mut Project, command: Command) -> Result<Option<u32>> {
         TrimStart { clip, at } => {
             let (t, c) = open_clip(p, clip)?;
             let start = trimmed(p, t, c, Edge::Start, at);
-            let endless = p.source_len(&p.tracks[t].clips[c]).is_none();
-            let clip = &mut p.tracks[t].clips[c];
-            let cut = start - clip.start;
-            clip.start = start;
-            clip.len -= cut;
-            if !endless {
-                clip.source_in += cut;
-            }
-            Ok(Some(clip.id))
+            let mut trimmed = p.tracks[t].clips[c].clone();
+            let cut = start - trimmed.start;
+            trimmed.start = start;
+            trimmed.len -= cut;
+            p.skip(&mut trimmed, cut);
+            p.tracks[t].clips[c] = trimmed;
+            Ok(Some(clip))
         }
         TrimEnd { clip, at } => {
             let (t, c) = open_clip(p, clip)?;
@@ -264,6 +277,16 @@ fn change(p: &mut Project, command: Command) -> Result<Option<u32>> {
                 scale: placement.scale.clamp(50, 8000),
             };
             Ok(Some(clip))
+        }
+        SetSpeed { clip, speed } => retime::set_speed(p, clip, speed),
+        Freeze { clip, at } => retime::freeze(p, clip, at),
+        Duplicate { clip } => {
+            let (t, c) = open_clip(p, clip)?;
+            let copy = Clip { transition: None, ..p.tracks[t].clips[c].clone() };
+            let kind = p.clip_kind(&copy).ok_or(EditError::NotFound)?;
+            let at = p.to_sample(&p.tracks[t], copy.end());
+            let t = if fits(p, &p.tracks[t], &copy, at) { t } else { free_track(p, kind, &copy, at)? };
+            place(p, t, copy, at).map(Some)
         }
         SetTransition { clip, transition } => {
             let (t, c) = open_clip(p, clip)?;
@@ -316,13 +339,13 @@ pub fn resolve_trim(p: &Project, clip: u32, edge: Edge, at: i64) -> Result<i64> 
 
 /// What positions on a track line up with.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Grid {
+pub(crate) enum Grid {
     Frame,
     Sample,
 }
 
 impl Grid {
-    fn of(p: &Project, track: &Track) -> Self {
+    pub(crate) fn of(p: &Project, track: &Track) -> Self {
         if p.sample_accurate(track) {
             Grid::Sample
         } else {
@@ -331,19 +354,13 @@ impl Grid {
     }
 
     /// The grid line nearest to a sample.
-    fn nearest(self, rate: FrameRate, at: i64) -> i64 {
+    pub(crate) fn nearest(self, rate: FrameRate, at: i64) -> i64 {
         let at = at.clamp(0, FAR_SAMPLE);
         match self {
             Grid::Frame => rate.sample_to_frame_round(at),
             Grid::Sample => at,
         }
     }
-}
-
-fn new_id(p: &mut Project) -> u32 {
-    let id = p.next_id;
-    p.next_id += 1;
-    id
 }
 
 fn track_index(p: &Project, id: u32) -> Result<usize> {
@@ -359,7 +376,7 @@ fn open_track(p: &Project, id: u32) -> Result<usize> {
     }
 }
 
-fn open_clip(p: &Project, id: u32) -> Result<(usize, usize)> {
+pub(crate) fn open_clip(p: &Project, id: u32) -> Result<(usize, usize)> {
     let (t, c) = p.find_clip(id).ok_or(EditError::NotFound)?;
     if p.tracks[t].locked {
         Err(EditError::Locked)
@@ -376,7 +393,7 @@ fn checked(style: TextStyle) -> Result<TextStyle> {
 }
 
 fn add_track(p: &mut Project, kind: Kind) -> u32 {
-    let id = new_id(p);
+    let id = p.new_id();
     let taken = |n: u32| p.tracks.iter().any(|t| t.kind == kind && t.number == n);
     let number = (1..).find(|&n| !taken(n)).unwrap_or(1);
     let track = Track {
@@ -399,12 +416,9 @@ fn add_track(p: &mut Project, kind: Kind) -> u32 {
 
 fn insert(p: &mut Project, kind: Kind, content: Content, track: Option<u32>, at: i64) -> Result<Option<u32>> {
     let rate = p.rate();
-    let placement = Placement::default();
-    let probe = Clip { id: 0, start: 0, len: 1, source_in: 0, content, placement, transition: None };
-    let source = p.source_len(&probe);
+    let mut clip = Clip::new(content);
     let still = rate.sample_to_frame_round(STILL_SAMPLES);
-    let mut clip = Clip { len: source.unwrap_or(still).min(track_end(p, kind)), ..probe };
-
+    clip.len = p.source_len(&clip).unwrap_or(still).min(track_end(p, kind));
     let t = match track {
         Some(id) => {
             let t = open_track(p, id)?;
@@ -413,40 +427,66 @@ fn insert(p: &mut Project, kind: Kind, content: Content, track: Option<u32>, at:
             }
             t
         }
-        None => {
-            let free = p.tracks.iter().rposition(|track| {
-                let want = Grid::of(p, track).nearest(rate, at);
-                track.kind == kind
-                    && !track.locked
-                    && land(p, track, None, want, &clip)
-                        .is_ok_and(|(start, _)| start == from_grid(p, track, want))
-            });
-            match free {
-                Some(t) => t,
-                None => {
-                    let id = add_track(p, kind);
-                    track_index(p, id)?
-                }
-            }
-        }
+        None => free_track(p, kind, &clip, at)?,
     };
-
-    let track = &p.tracks[t];
-    let grid = Grid::of(p, track);
-    if kind == Kind::Audio && grid == Grid::Frame {
+    if kind == Kind::Audio && Grid::of(p, &p.tracks[t]) == Grid::Frame {
         // Sound that ends inside a frame gives up that last part to end on the grid.
         let whole = rate.frame_to_sample(rate.sample_to_frame_floor(clip.len));
         if whole > 0 {
             clip.len = whole;
         }
     }
-    let (start, len) = land(p, track, None, grid.nearest(rate, at), &clip)?;
-    clip.start = start;
-    clip.len = len;
-    clip.id = new_id(p);
-    let id = clip.id;
-    put(&mut p.tracks[t], clip);
-    Ok(Some(id))
+    place(p, t, clip, at).map(Some)
+}
+
+/// Whether `clip` can go on `track` right where it is wanted.
+fn fits(p: &Project, track: &Track, clip: &Clip, at: i64) -> bool {
+    let want = Grid::of(p, track).nearest(p.rate(), at);
+    land(p, track, None, want, clip).is_ok_and(|(start, _)| start == from_grid(p, track, want))
+}
+
+/// The uppermost track of a kind with room at `at`, or else a new one.
+fn free_track(p: &mut Project, kind: Kind, clip: &Clip, at: i64) -> Result<usize> {
+    let free = |track: &Track| track.kind == kind && !track.locked && fits(p, track, clip, at);
+    match p.tracks.iter().rposition(free) {
+        Some(t) => Ok(t),
+        None => {
+            let id = add_track(p, kind);
+            track_index(p, id)
+        }
+    }
+}
+
+/// Puts a new clip on a track, as near to `at` as there is room.
+fn place(p: &mut Project, t: usize, clip: Clip, at: i64) -> Result<u32> {
+    let track = &p.tracks[t];
+    let (start, len) = land(p, track, None, Grid::of(p, track).nearest(p.rate(), at), &clip)?;
+    let id = p.new_id();
+    put(&mut p.tracks[t], Clip { id, start, len, ..clip });
+    Ok(id)
+}
+
+/// Moves the clips from `i` on to later, each no further than the one before it needs.
+pub(crate) fn make_way(p: &mut Project, t: usize, i: usize) -> Result<()> {
+    let end = track_end(p, p.tracks[t].kind);
+    for i in i.max(1)..p.tracks[t].clips.len() {
+        let track = &p.tracks[t];
+        let (from, clip) = (track.clips[i - 1].end(), &track.clips[i]);
+        if clip.start >= from {
+            break;
+        }
+        let (start, len) = if track.kind == Kind::Audio && Grid::of(p, track) == Grid::Frame {
+            on_frame(p, clip, p.rate().sample_to_frame_ceil(from))
+        } else {
+            (from, clip.len)
+        };
+        if start + len > end {
+            return Err(EditError::Full);
+        }
+        let clip = &mut p.tracks[t].clips[i];
+        (clip.start, clip.len) = (start, len);
+    }
+    Ok(())
 }
 
 fn put(track: &mut Track, clip: Clip) {
@@ -484,7 +524,7 @@ fn land_move(p: &Project, clip: u32, track: u32, at: i64) -> Result<(usize, (i64
 }
 
 /// Where a track of this kind ends, in its unit.
-fn track_end(p: &Project, kind: Kind) -> i64 {
+pub(crate) fn track_end(p: &Project, kind: Kind) -> i64 {
     if kind == Kind::Audio {
         MAX_SAMPLE
     } else {
@@ -500,20 +540,42 @@ fn land(p: &Project, track: &Track, skip: Option<u32>, want: i64, clip: &Clip) -
         let start = nearest_gap(others, want, clip.len, track_end(p, track.kind)).ok_or(EditError::Full)?;
         return Ok((start, clip.len));
     }
-    // Sound on the frame grid. The same number of frames spans one sample more or less depending
-    // on where it starts (1601 or 1602 at 29.97), so place whole frames and derive the length.
-    let nearest = rate.sample_to_frame_round(clip.len);
-    let whole = nearest > 0 && (clip.len - rate.frame_to_sample(nearest)).abs() <= 1;
-    let frames = if whole { nearest } else { rate.sample_to_frame_ceil(clip.len) };
+    let (frames, _) = frames_of(p, clip);
     let others = others.map(|(s, e)| (rate.sample_to_frame_floor(s), rate.sample_to_frame_ceil(e)));
     let last = rate.sample_to_frame_floor(MAX_SAMPLE);
     let first = nearest_gap(others, want, frames, last).ok_or(EditError::Full)?;
+    Ok(on_frame(p, clip, first))
+}
+
+/// How many frames a sound takes up on the frame grid, and whether it fills them all.
+fn frames_of(p: &Project, clip: &Clip) -> (i64, bool) {
+    let rate = p.rate();
+    let nearest = rate.sample_to_frame_round(clip.len);
+    let whole = nearest > 0 && (clip.len - rate.frame_to_sample(nearest)).abs() <= 1;
+    (if whole { nearest } else { rate.sample_to_frame_ceil(clip.len) }, whole)
+}
+
+/// Start and length of a sound that begins with frame `first`. The same number of frames spans one
+/// sample more or less depending on where it starts (1601 or 1602 at 29.97), so whole frames are
+/// what counts and the length follows.
+fn on_frame(p: &Project, clip: &Clip, first: i64) -> (i64, i64) {
+    let rate = p.rate();
     let start = rate.frame_to_sample(first);
+    let (frames, whole) = frames_of(p, clip);
     if !whole {
-        return Ok((start, clip.len));
+        return (start, clip.len);
     }
-    let left = p.source_len(clip).map_or(i64::MAX, |n| n - clip.source_in);
-    Ok((start, (rate.frame_to_sample(first + frames) - start).min(left)))
+    let left = p.reach(clip).map_or(i64::MAX, |r| r.ahead);
+    (start, (rate.frame_to_sample(first + frames) - start).min(left))
+}
+
+/// The end of a sound that begins at `start`, on the frame line nearest to `want` that is not
+/// beyond `high`; `None` if there is no line in between.
+pub(crate) fn sound_end(rate: FrameRate, start: i64, high: i64, want: i64) -> Option<i64> {
+    // The source may fall one sample short of the grid line it was cut for.
+    let last = rate.sample_to_frame_floor(high + 1);
+    let first = rate.sample_to_frame_ceil(start + 1);
+    (first <= last).then(|| rate.frame_to_sample(want.clamp(first, last)).min(high))
 }
 
 /// The new start or end of a clip, in the unit of its track, held back by the source, the
@@ -522,14 +584,14 @@ fn trimmed(p: &Project, t: usize, c: usize, edge: Edge, at: i64) -> i64 {
     let rate = p.rate();
     let track = &p.tracks[t];
     let clip = &track.clips[c];
-    let source = p.source_len(clip);
+    let reach = p.reach(clip);
     let grid = Grid::of(p, track);
     let want = grid.nearest(rate, at);
     let snap_audio = track.kind == Kind::Audio && grid == Grid::Frame;
     match edge {
         Edge::Start => {
             let previous = c.checked_sub(1).map_or(0, |i| track.clips[i].end());
-            let low = source.map_or(0, |_| clip.start - clip.source_in).max(previous);
+            let low = reach.map_or(0, |r| clip.start - r.back).max(previous);
             let high = clip.end() - 1;
             if !snap_audio {
                 return want.clamp(low, high);
@@ -544,23 +606,16 @@ fn trimmed(p: &Project, t: usize, c: usize, edge: Edge, at: i64) -> i64 {
         Edge::End => {
             let max = track_end(p, track.kind).max(clip.end());
             let next = track.clips.get(c + 1).map_or(max, |n| n.start);
-            let high = source.map_or(next, |n| next.min(clip.start + n - clip.source_in)).max(clip.start + 1);
+            let high = reach.map_or(next, |r| next.min(clip.start + r.ahead)).max(clip.start + 1);
             if !snap_audio {
                 return want.clamp(clip.start + 1, high);
             }
-            // The source may fall one sample short of the grid line it was cut for.
-            let last = rate.sample_to_frame_floor(high + 1);
-            let first = rate.sample_to_frame_ceil(clip.start + 1);
-            if first > last {
-                clip.end()
-            } else {
-                rate.frame_to_sample(want.clamp(first, last)).min(high)
-            }
+            sound_end(rate, clip.start, high, want).unwrap_or(clip.end())
         }
     }
 }
 
-fn split(p: &mut Project, id: u32, at: i64) -> Result<Option<u32>> {
+pub(crate) fn split(p: &mut Project, id: u32, at: i64) -> Result<Option<u32>> {
     let (t, c) = open_clip(p, id)?;
     let track = &p.tracks[t];
     let at = from_grid(p, track, Grid::of(p, track).nearest(p.rate(), at));
@@ -569,14 +624,25 @@ fn split(p: &mut Project, id: u32, at: i64) -> Result<Option<u32>> {
         return Err(EditError::OutsideClip);
     }
     let cut = at - clip.start;
-    let source_in = if p.source_len(clip).is_some() { clip.source_in + cut } else { 0 };
-    let mut right = Clip { start: at, len: clip.len - cut, source_in, transition: None, ..clip.clone() };
-    right.id = new_id(p);
-    let id = right.id;
+    let mut right = Clip { start: at, len: clip.len - cut, transition: None, ..clip.clone() };
+    p.skip(&mut right, cut);
+    let id = p.new_id();
+    right.id = id;
     let clips = &mut p.tracks[t].clips;
     clips[c].len = cut;
     clips.insert(c + 1, right);
     Ok(Some(id))
+}
+
+/// Begins a clip earlier in its source, and shortens it if that is not enough, until it fits.
+fn keep_inside(p: &Project, clip: &mut Clip) {
+    clip.source_in = p.source_len(clip).map_or(0, |n| clip.source_in.min(n - 1));
+    let Some(reach) = p.reach(clip) else { return };
+    let over = clip.len - reach.ahead;
+    p.skip(clip, if reach.back < 0 { -reach.back } else { -over.clamp(0, reach.back) });
+    if let Some(reach) = p.reach(clip) {
+        clip.len = clip.len.min(reach.ahead);
+    }
 }
 
 /// Swaps the canvas. When the rate changes, picture clips move to the new frame grid so that cuts
@@ -593,23 +659,20 @@ fn update_composition(p: &mut Project, composition: Composition) {
         }
         let (mut old_end, mut new_end) = (0, 0);
         for c in 0..p.tracks[t].clips.len() {
-            let source = p.source_len(&p.tracks[t].clips[c]);
-            let clip = &mut p.tracks[t].clips[c];
+            let mut clip = p.tracks[t].clips[c].clone();
             let touching = c > 0 && clip.start == old_end;
             old_end = clip.end();
-            let start = if touching { new_end } else { old.convert_frame(clip.start, new).max(new_end) };
-            let mut len = (old.convert_frame(old_end, new) - start).max(1);
-            let mut source_in = old.convert_frame(clip.source_in, new);
-            if let Some(n) = source {
-                len = len.min(n);
-                source_in = source_in.min(n - len);
-            }
-            (clip.start, clip.len, clip.source_in) = (start, len, source_in);
+            clip.start = if touching { new_end } else { old.convert_frame(clip.start, new).max(new_end) };
+            clip.len = (old.convert_frame(old_end, new) - clip.start).max(1);
+            clip.source_in = old.convert_frame(clip.source_in, new);
+            clip.run = old.convert_frame(clip.run, new);
+            keep_inside(p, &mut clip);
             clip.transition = clip.transition.map(|t| {
                 let len = old.convert_frame(t.len, new);
                 Transition { len, ..t }.held(new)
             });
-            new_end = start + len;
+            new_end = clip.end();
+            p.tracks[t].clips[c] = clip;
         }
     }
 }
@@ -861,6 +924,9 @@ mod tests {
             RemoveTrack { track: t },
             SetTransition { clip: c, transition: None },
             SetTransitions { track: t, transition: None },
+            SetSpeed { clip: c, speed: 500 },
+            Freeze { clip: c, at: p.at(5) },
+            Duplicate { clip: c },
         ] {
             assert_eq!(p.run(command.clone()), Err(EditError::Locked), "{command:?}");
             assert_eq!(p, before);
@@ -951,6 +1017,39 @@ mod tests {
         let a = p.add_asset(Kind::Video, SEC); // 25 fps, one second
         let c = p.run(InsertMedia { asset: a, track: None, at: 0 }).unwrap().unwrap();
         assert_eq!(p.clip(c).len, 29);
+    }
+
+    #[test]
+    fn a_copy_goes_right_after_or_to_another_track() {
+        let mut p = project(fps(30));
+        let (t, clips) = row(&mut p, 2);
+        p.run(TrimStart { clip: clips[1], at: p.at(40) }).unwrap();
+        let copy = p.run(Duplicate { clip: clips[1] }).unwrap().unwrap();
+        assert_eq!((p.track_of(copy), p.span(copy)), (t, (60, 20, 10)));
+        // Its place is taken now.
+        let above = p.run(Duplicate { clip: clips[1] }).unwrap().unwrap();
+        assert_ne!(p.track_of(above), t);
+        assert_eq!(p.span(above), (60, 20, 10));
+        let title = p.run(InsertText { style: style("a"), track: None, at: 0 }).unwrap().unwrap();
+        let again = p.run(Duplicate { clip: title }).unwrap().unwrap();
+        assert_eq!((p.track_of(again), p.span(again)), (p.track_of(title), (90, 90, 0)));
+        assert_eq!(p.clip(again).content, p.clip(title).content);
+        set(&mut p, t, TrackFlag::Locked, true);
+        assert_eq!(p.run(Duplicate { clip: clips[0] }), Err(EditError::Locked));
+    }
+
+    #[test]
+    fn a_copied_sound_stays_on_the_grid() {
+        let mut p = project(ntsc());
+        let a = p.add_asset(Kind::Audio, SEC);
+        let mut clip = p.run(InsertMedia { asset: a, track: None, at: p.at(3) }).unwrap().unwrap();
+        for _ in 0..5 {
+            let end = p.clip(clip).end();
+            clip = p.run(Duplicate { clip }).unwrap().unwrap();
+            let start = p.clip(clip).start;
+            assert_eq!((start, start), (end, p.at(p.rate().sample_to_frame_floor(start))));
+        }
+        assert_eq!(p.tracks.len(), 1);
     }
 
     #[test]
@@ -1193,7 +1292,7 @@ mod tests {
                 let asset = media[roll(media.len() as i64) as usize];
                 let transition = Transition { kind: TransitionKind::ALL[roll(32) as usize], len: roll(100) };
                 let transition = (roll(4) > 0).then_some(transition);
-                let command = match roll(19) {
+                let command = match roll(23) {
                     0 | 1 => InsertMedia { asset, track: None, at },
                     2 => InsertMedia { asset, track: Some(track), at },
                     3 => InsertText { style: style("t"), track: None, at },
@@ -1206,6 +1305,9 @@ mod tests {
                     14 => SetQuantize { on: roll(2) == 0 },
                     16 | 17 => SetTransition { clip, transition },
                     18 => SetTransitions { track, transition },
+                    19 | 20 => SetSpeed { clip, speed: [100, 333, 1000, 1700, 10_000][roll(5) as usize] },
+                    21 => Freeze { clip, at },
+                    22 => Duplicate { clip },
                     _ => MoveTrack { track, to: roll(5) as usize },
                 };
                 let before = p.clone();
