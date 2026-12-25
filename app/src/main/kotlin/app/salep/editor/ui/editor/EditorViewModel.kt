@@ -33,6 +33,7 @@ import app.salep.editor.core.SAMPLE_RATE
 import app.salep.editor.core.Sound
 import app.salep.editor.core.TextStyle
 import app.salep.editor.core.TrackFlag
+import app.salep.editor.core.TrackView
 import app.salep.editor.core.Transition
 import app.salep.editor.core.TransitionKind
 import app.salep.editor.media.MediaLibrary
@@ -283,6 +284,20 @@ class EditorViewModel(
 
     fun setTrack(track: Int, flag: TrackFlag, on: Boolean) = run(Command.SetTrack(track, flag, on))
 
+    fun renameTrack(track: Int, name: String) = run(Command.RenameTrack(track, name))
+
+    /** Moves a track up in the z-order by so many places, or down. */
+    fun raiseTrack(track: Int, by: Int) {
+        val to = view.tracks.indexOfFirst { it.id == track } + by
+        if (to in view.tracks.indices) run(Command.MoveTrack(track, to))
+    }
+
+    /** Deletes a track, and says so if clips go with it. [label] is what it is called on the screen. */
+    fun removeTrack(track: TrackView, label: String) {
+        run(Command.RemoveTrack(track.id))
+        if (track.clips.isNotEmpty() && view.tracks.none { it.id == track.id }) notice = Notice(R.string.track_deleted, label)
+    }
+
     fun split() {
         run(Command.Split(selected, timeline.originSample))?.let(::select)
     }
@@ -487,9 +502,11 @@ class EditorViewModel(
                     continue
                 }
                 val id = run(Command.AddAsset(asset)) ?: continue
+                val aside = asset.kind.isPicture && !over && view.tracks.any { it.main && it.locked }
                 val clip = run(Command.InsertMedia(id, null, at, over), merge = true) ?: continue
                 select(clip)
                 at = view.clip(clip)?.endSample ?: at
+                if (aside) notice = Notice(R.string.main_locked)
                 if (library.isFull()) notice = Notice(R.string.files_full)
             }
         }
@@ -517,15 +534,27 @@ class EditorViewModel(
         return true
     }
 
-    fun drag(clip: ClipView, track: Int, at: Long) {
-        val landing = session.resolveMove(clip.id, track, at)
-        timeline.clipDrag = ClipDrag(clip.id, track, at, landing, clip.endSample - clip.startSample)
+    fun drag(clip: ClipView, spot: Spot, at: Long) {
+        val landing = when (spot) {
+            is Spot.On -> session.resolveMove(clip.id, spot.track, at)
+            is Spot.Between -> session.resolveLift(clip.id, depth(spot), at)
+        }
+        timeline.clipDrag = ClipDrag(clip.id, spot, at, landing, clip.endSample - clip.startSample)
     }
+
+    /** Rows run top to bottom, the z-order bottom to top. */
+    private fun depth(spot: Spot.Between) = view.tracks.size - spot.rows
 
     fun drop(commit: Boolean) {
         val drag = timeline.clipDrag ?: return
         timeline.clipDrag = null
-        if (commit) run(Command.MoveClip(drag.clip, drag.track, drag.at))
+        if (!commit) return
+        run(
+            when (val spot = drag.spot) {
+                is Spot.On -> Command.MoveClip(drag.clip, spot.track, drag.at)
+                is Spot.Between -> Command.LiftClip(drag.clip, depth(spot), drag.at)
+            },
+        )
     }
 
     fun trim(clip: ClipView, end: Boolean, at: Long) {
@@ -563,9 +592,10 @@ class EditorViewModel(
         return session.outline(clip.id, at, width, height)
     }
 
-    /** The topmost clip that shows at ([x], [y]) on the canvas. */
+    /** The topmost clip that shows at ([x], [y]) on the canvas. Locked ones are out of the way of others. */
     private fun clipAt(x: Float, y: Float): ClipView? =
-        view.tracks.asReversed().firstNotNullOfOrNull { track -> track.clips.find { boxOf(it)?.holds(Offset(x, y)) == true } }
+        view.tracks.asReversed().sortedBy { it.locked }
+            .firstNotNullOfOrNull { track -> track.clips.find { boxOf(it)?.holds(Offset(x, y)) == true } }
 
     /** Selects what shows at ([x], [y]) on the canvas. Once more on a title opens it. */
     fun tapAt(x: Float, y: Float) {

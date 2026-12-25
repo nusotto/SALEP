@@ -58,6 +58,9 @@ class EditorSessionTest {
         val title = s.apply(Command.InsertText(style, null, 0))!!
         val track = s.state.value.trackOf(clip)!!.id
         val other = s.apply(Command.AddTrack(Kind.Image))!!
+        // With a name it stays when its last clip leaves.
+        s.apply(Command.RenameTrack(track, "Deniz"))
+        assertEquals("Deniz", s.state.value.tracks.single { it.id == track }.name)
         s.apply(Command.MoveClip(clip, other, s.rate.frameToSample(5)))
         assertEquals(other, s.state.value.trackOf(clip)!!.id)
         s.apply(Command.TrimStart(clip, s.rate.frameToSample(8)))
@@ -88,6 +91,24 @@ class EditorSessionTest {
             assertEquals(1080, it.width)
             assertEquals(ntsc, it.rate)
         }
+    }
+
+    @Test
+    fun `a clip gets a track of its own across the bridge`() {
+        val s = session()
+        val clip = s.apply(Command.InsertMedia(s.apply(Command.AddAsset(video()))!!, null, 0))!!
+        s.apply(Command.InsertText(style, null, 0))
+        val from = s.state.value.trackOf(clip)!!.id
+        val at = s.resolveLift(clip, 2, s.rate.frameToSample(5) + 3)
+        assertEquals(s.rate.frameToSample(5), at)
+        s.apply(Command.LiftClip(clip, 2, at!!))
+        s.state.value.let {
+            assertEquals(clip, it.tracks.last().clips.single().id)
+            assertEquals(at, it.clip(clip)!!.startSample)
+            assertTrue("the track it leaves empty goes", it.tracks.none { t -> t.id == from })
+        }
+        s.apply(Command.SetTrack(s.state.value.trackOf(clip)!!.id, TrackFlag.Locked, true))
+        assertNull(s.resolveLift(clip, 0, 0))
     }
 
     @Test

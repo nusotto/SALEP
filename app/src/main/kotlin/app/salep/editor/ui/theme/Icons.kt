@@ -12,6 +12,8 @@ import androidx.compose.ui.unit.dp
 object Icons {
     val Back = line("M15 5l-7 7 7 7")
     val Forward = line("M9 5l7 7-7 7")
+    val Up = line("M12 19V6M6 11l6-6 6 6")
+    val Down = line("M12 5v13M6 13l6 6 6-6")
     val Minus = line("M5 12h14")
     val Plus = line("M12 5v14M5 12h14")
     val Undo = line("M8 5L4 9l4 4M4 9h10a5 5 0 0 1 0 10h-3")

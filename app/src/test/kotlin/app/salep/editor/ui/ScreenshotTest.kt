@@ -22,6 +22,7 @@ import app.salep.editor.core.FrameRate
 import app.salep.editor.core.Kind
 import app.salep.editor.core.Placement
 import app.salep.editor.core.TextStyle
+import app.salep.editor.core.TrackFlag
 import app.salep.editor.core.Transition
 import app.salep.editor.core.TransitionKind
 import app.salep.editor.data.DamagedProject
@@ -35,6 +36,7 @@ import app.salep.editor.ui.editor.EditorViewModel
 import app.salep.editor.ui.editor.FilmChoice
 import app.salep.editor.ui.editor.FilmForm
 import app.salep.editor.ui.editor.Panel
+import app.salep.editor.ui.editor.Spot
 import app.salep.editor.ui.home.HomeScreen
 import app.salep.editor.ui.home.NewProjectScreen
 import app.salep.editor.ui.theme.SalepTheme
@@ -80,6 +82,8 @@ class ScreenshotTest {
         compose.runOnIdle(act)
         if (type.isNotEmpty()) compose.onNodeWithTag("time field").performTextInput(type)
         compose.waitForIdle()
+        // Under a finger the timeline never comes to rest, so those screens turn the clock by hand.
+        if (!compose.mainClock.autoAdvance) compose.mainClock.advanceTimeBy(100)
         fun draw() = compose.runOnIdle {
             val window = compose.activity.window.decorView
             Bitmap.createBitmap(window.width, window.height, Bitmap.Config.ARGB_8888).also { window.draw(Canvas(it)) }
@@ -330,6 +334,41 @@ class ScreenshotTest {
     fun editorTransitionSideways() {
         val vm = passing()
         shoot("editor-transition-sideways") { EditorScreen(vm, {}, {}) }
+    }
+
+    /** More layers than there is room for, some with names, and one on its way between two others. */
+    private fun layered(): EditorViewModel {
+        val vm = editor()
+        fun add(kind: Kind, name: String, sound: Boolean = false): Int {
+            val asset = vm.run(Command.AddAsset(Asset(kind = kind, uri = name, name = name, durationUs = 6_000_000, width = 1920, height = 1080, hasAudio = sound)))!!
+            val clip = vm.run(Command.InsertMedia(asset, null, 0, over = true))!!
+            return vm.state.value.trackOf(clip)!!.id
+        }
+        vm.run(Command.RenameTrack(add(Kind.Video, "röportaj.mp4", sound = true), "Röportaj"))
+        vm.run(Command.RenameTrack(add(Kind.Image, "logo.png"), "Logo"))
+        val hidden = add(Kind.Video, "martılar.mp4", sound = true)
+        vm.setTrack(hidden, TrackFlag.Visible, false)
+        return vm
+    }
+
+    @Test
+    fun editorLayers() {
+        val vm = layered()
+        shoot("editor-layers", act = { vm.seek(60) }) { EditorScreen(vm, {}, {}) }
+    }
+
+    @Test
+    fun editorLayersDragging() {
+        val vm = layered()
+        val clip = vm.state.value.tracks.last { it.name == "Logo" }.clips.single()
+        shoot("editor-layers-dragging", act = {
+            compose.mainClock.autoAdvance = false
+            vm.seek(60)
+            vm.select(clip.id)
+            vm.drag(clip, Spot.Between(3), clip.startSample + 24_000)
+            // Out of the way of the side, where it would keep the timeline moving.
+            vm.timeline.fingerX = 200f
+        }) { EditorScreen(vm, {}, {}) }
     }
 
     /** The least room there is for the longest times. */

@@ -35,6 +35,10 @@ class EditorSession private constructor(internal val handle: Long) : AutoCloseab
     fun resolveMove(clip: Int, track: Int, at: Long): Long? =
         NativeCore.resolveMove(handle, clip, track, at).takeIf { it != Long.MIN_VALUE }
 
+    /** The same for a track of its own at [to] of the z-order. */
+    fun resolveLift(clip: Int, to: Int, at: Long): Long? =
+        NativeCore.resolveLift(handle, clip, to, at).takeIf { it != Long.MIN_VALUE }
+
     /**
      * Where that edge would end up if it were trimmed to sample [at]. On the main track a start
      * can lie before the start of the film, until the clips close up.

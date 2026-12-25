@@ -1,5 +1,6 @@
 package app.salep.editor.ui.editor
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -13,11 +14,18 @@ import app.salep.editor.core.SAMPLE_RATE
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
+/** Where a clip under the finger is to go. */
+sealed interface Spot {
+    data class On(val track: Int) : Spot
+
+    /** On a track of its own, which goes in below so many [rows] from the top. */
+    data class Between(val rows: Int) : Spot
+}
+
 /** A clip under the finger. Nothing changes in the project until it is let go. */
 data class ClipDrag(
     val clip: Int,
-    /** The track it hovers over. */
-    val track: Int,
+    val spot: Spot,
     /** Where the finger wants it, as a raw sample. */
     val at: Long,
     /** Where the core would put it, or null if it may not go there. */
@@ -59,11 +67,23 @@ class TimelineState {
     /** What is in the middle of the picture right now. */
     val shownSample: Long get() = originSample - lag
 
+    /** How far the tracks are scrolled, and how much of them is in sight. */
+    val rows = ScrollState(0)
+    var rowsHeight = 0
+
     /** Where the dragging finger is, from the left of the lanes. */
     var fingerX = 0f
 
+    /** The same from the top of what is in sight, or null until it goes up or down. */
+    var fingerY: Float? = null
+
     /** Repeats the current drag after the timeline moved underneath it. */
     var dragAgain: (() -> Unit)? = null
+
+    fun endDrag() {
+        dragAgain = null
+        fingerY = null
+    }
 
     /** Keeps the part of a pinch that is too small for a whole sample. */
     private var exactScale = 250.0
