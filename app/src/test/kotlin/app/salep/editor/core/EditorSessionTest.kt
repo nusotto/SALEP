@@ -69,11 +69,11 @@ class EditorSessionTest {
         s.apply(Command.DeleteClip(right))
         assertNull(s.state.value.clip(right))
         s.apply(Command.SetText(title, style.copy(bold = true, align = Align.End)))
-        s.apply(Command.SetPlacement(title, Placement(100, 200, 700)))
+        s.apply(Command.SetPlacement(title, Placement(100, 200, 700, 450, 800), 0))
         s.state.value.clip(title)!!.let {
             assertEquals("Şekerli salep ☕👋", it.style!!.text)
             assertTrue(it.style!!.bold)
-            assertEquals(Placement(100, 200, 700), it.placement)
+            assertEquals(Placement(100, 200, 700, 450, 800), it.placement)
         }
         s.apply(Command.MoveTrack(track, 2))
         assertEquals(track, s.state.value.tracks.last().id)
@@ -88,6 +88,33 @@ class EditorSessionTest {
             assertEquals(1080, it.width)
             assertEquals(ntsc, it.rate)
         }
+    }
+
+    @Test
+    fun `how a clip looks and moves crosses the bridge`() {
+        val s = session()
+        val clip = s.apply(Command.InsertMedia(s.apply(Command.AddAsset(video()))!!, null, 0))!!
+        val title = s.apply(Command.InsertText(style, null, 0))!!
+        fun view(id: Int = clip) = s.state.value.clip(id)!!
+        for (at in listOf(5L, 20L)) s.apply(Command.SetKey(clip, s.rate.frameToSample(at), true))
+        assertEquals(listOf(5 * 1600L, 20 * 1600L), view().keys)
+        s.apply(Command.SetKey(clip, s.rate.frameToSample(5), false))
+        assertEquals(listOf(20 * 1600L), view().keys)
+        s.apply(Command.SetCrop(clip, Crop(100, 200, 300, 400)))
+        assertEquals(Crop(100, 200, 300, 400), view().crop)
+        s.apply(Command.SetMirror(clip, true))
+        assertTrue(view().mirror)
+        for (kind in MoveKind.entries) {
+            val motion = Motion(enter = Move(kind, 10), leave = Move(kind, 12))
+            s.apply(Command.SetMotion(title, motion))
+            assertEquals(motion, view(title).motion)
+        }
+        for (kind in CycleKind.entries) {
+            s.apply(Command.SetMotion(clip, Motion(cycle = Cycle(kind, 30))))
+            assertEquals(Motion(cycle = Cycle(kind, 30)), view().motion)
+        }
+        s.apply(Command.SetMotion(clip, Motion()))
+        assertEquals(Motion(), view().motion)
     }
 
     @Test

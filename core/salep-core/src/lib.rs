@@ -9,6 +9,7 @@ pub mod model;
 pub mod pick;
 mod place;
 pub mod plan;
+pub mod pose;
 pub mod resample;
 pub mod retime;
 pub mod store;

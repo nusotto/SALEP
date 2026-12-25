@@ -13,6 +13,7 @@ internal class EngineHost(context: Context) {
     fun openFd(uri: String): Int =
         runCatching { resolver.openFileDescriptor(Uri.parse(uri), "r")?.detachFd() }.getOrNull() ?: -1
 
-    fun rasterizeText(style: String, width: Int, height: Int, scale: Int): DrawnText? =
-        paintText(CoreJson.decodeFromString<TextStyle>(style), width, height, scale)
+    /** All of the text, or only its first [letters] characters if that is not negative. */
+    fun rasterizeText(style: String, width: Int, height: Int, scale: Int, letters: Int): DrawnText? =
+        paintText(CoreJson.decodeFromString<TextStyle>(style), width, height, scale, letters)
 }

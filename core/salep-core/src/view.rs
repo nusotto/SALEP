@@ -3,8 +3,9 @@
 use serde::Serialize;
 
 use crate::history::Editor;
-use crate::model::{Asset, Content, Kind, Placement, Project, TextStyle, Track};
+use crate::model::{Asset, Content, Crop, Kind, Placement, Project, TextStyle, Track};
 use crate::plan::segments;
+use crate::pose::Motion;
 use crate::time::FrameRate;
 use crate::transition::{max_len, TransitionKind};
 
@@ -52,6 +53,11 @@ struct ClipView<'a> {
     asset: Option<u32>,
     style: Option<&'a TextStyle>,
     placement: Placement,
+    /// Where its keys are, without those that are trimmed away.
+    keys: Vec<i64>,
+    motion: Motion,
+    crop: Crop,
+    mirror: bool,
     speed: u32,
     /// The cut to the clip before, where a transition can go.
     cut: Option<CutView>,
@@ -115,6 +121,15 @@ pub fn view(editor: &Editor) -> String {
                     asset,
                     style,
                     placement: c.placement,
+                    keys: c
+                        .keys
+                        .iter()
+                        .filter(|k| (0..c.len).contains(&k.at))
+                        .map(|k| p.to_sample(t, c.start + k.at))
+                        .collect(),
+                    motion: c.motion,
+                    crop: c.crop,
+                    mirror: c.mirror,
                     speed: c.speed,
                     cut: cut_view(p, t, i),
                 }
@@ -240,6 +255,19 @@ mod tests {
         p.run(SetQuantize { on: false }).unwrap();
         p.run(InsertMedia { asset: a, track: None, at: 0, over: false }).unwrap();
         assert_eq!(p.duration_frames(), 31);
+    }
+
+    #[test]
+    fn keys_that_are_trimmed_away_are_not_shown() {
+        let mut p = project(ntsc());
+        let clip = p.run(InsertText { style: style("a"), track: None, at: 0 }).unwrap().unwrap();
+        for f in [0, 20, 60, 80] {
+            p.run(SetKey { clip, at: p.at(f), on: true }).unwrap();
+        }
+        p.run(TrimStart { clip, at: p.at(10) }).unwrap();
+        p.run(TrimEnd { clip, at: p.at(80) }).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&view(&Editor::new(p.clone()))).unwrap();
+        assert_eq!(v["tracks"][0]["clips"][0]["keys"], serde_json::json!([p.at(20), p.at(60)]));
     }
 
     #[test]

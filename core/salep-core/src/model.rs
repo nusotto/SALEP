@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::composition::Composition;
 use crate::edit::{FAR_SAMPLE, MAX_SAMPLE};
 use crate::magnet::gapless;
+use crate::pose::{Key, Motion};
 use crate::retime::{MAX_SPEED, MIN_SPEED, NORMAL_SPEED};
 use crate::time::{FrameRate, SAMPLE_RATE};
 use crate::transition::Transition;
@@ -64,7 +65,18 @@ pub struct Clip {
     #[serde(default = "normal_speed", skip_serializing_if = "is_normal_speed")]
     pub speed: u32,
     pub content: Content,
+    /// Where it is on the canvas, as long as there are no `keys`.
     pub placement: Placement,
+    /// Sorted by time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<Key>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub motion: Motion,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub crop: Crop,
+    /// Left and right change places.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub mirror: bool,
     /// How the picture passes over from the clip before, which this one then has to touch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition: Option<Transition>,
@@ -82,6 +94,10 @@ impl Clip {
             speed: NORMAL_SPEED,
             content,
             placement: Placement::default(),
+            keys: Vec::new(),
+            motion: Motion::default(),
+            crop: Crop::default(),
+            mirror: false,
             transition: None,
         }
     }
@@ -91,7 +107,7 @@ impl Clip {
     }
 }
 
-fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 
@@ -131,6 +147,17 @@ pub struct TextStyle {
     pub bold: bool,
     pub italic: bool,
     pub align: Align,
+    /// The name of a built-in font; anything else is the device's own.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub font: String,
+    /// How thick a line runs around the letters, in thousandths of their height.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub outline: u16,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub outline_color: u32,
+    /// ARGB; an alpha of zero means none.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub shadow: u32,
 }
 
 /// Where a picture sits on the canvas, in thousandths: its centre, and its size relative to
@@ -140,11 +167,71 @@ pub struct Placement {
     pub x: i32,
     pub y: i32,
     pub scale: i32,
+    /// Clockwise, in tenths of a degree. More than a full turn is one that keys turn through.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub rotation: i32,
+    /// In thousandths.
+    #[serde(default = "opaque", skip_serializing_if = "is_opaque")]
+    pub opacity: i32,
+}
+
+const OPAQUE: i32 = 1000;
+
+fn opaque() -> i32 {
+    OPAQUE
+}
+
+fn is_opaque(opacity: &i32) -> bool {
+    *opacity == OPAQUE
 }
 
 impl Default for Placement {
     fn default() -> Self {
-        Self { x: 500, y: 500, scale: 1000 }
+        Self { x: 500, y: 500, scale: 1000, rotation: 0, opacity: OPAQUE }
+    }
+}
+
+impl Placement {
+    /// The nearest that may be asked for.
+    pub fn held(self) -> Self {
+        Self {
+            x: self.x.clamp(-1000, 2000),
+            y: self.y.clamp(-1000, 2000),
+            scale: self.scale.clamp(50, 8000),
+            rotation: self.rotation.clamp(-36_000, 36_000),
+            opacity: self.opacity.clamp(0, OPAQUE),
+        }
+    }
+}
+
+/// What is cut off each side of a picture as it stands upright, in thousandths of its size.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Crop {
+    pub left: u16,
+    pub top: u16,
+    pub right: u16,
+    pub bottom: u16,
+}
+
+impl Crop {
+    /// At most this much goes, so that something is left.
+    const MOST: u16 = 950;
+
+    /// The nearest that may be asked for.
+    pub fn held(self) -> Self {
+        let (left, top) = (self.left.min(Self::MOST), self.top.min(Self::MOST));
+        Self {
+            left,
+            top,
+            right: self.right.min(Self::MOST - left),
+            bottom: self.bottom.min(Self::MOST - top),
+        }
+    }
+
+    /// How wide and how high the rest is, from 0 to 1.
+    pub fn rest(self) -> (f32, f32) {
+        let rest = |a: u16, b: u16| 1.0 - (a + b) as f32 / 1000.0;
+        (rest(self.left, self.right), rest(self.top, self.bottom))
     }
 }
 
@@ -309,6 +396,21 @@ impl Project {
                 };
                 if !inside {
                     return Err("clip outside its source");
+                }
+                if clip.crop != clip.crop.held() {
+                    return Err("nothing left of a picture");
+                }
+                if clip.keys.iter().any(|k| k.at.abs() > FAR_SAMPLE)
+                    || !clip.keys.is_sorted_by(|a, b| a.at < b.at)
+                {
+                    return Err("keys out of order");
+                }
+                let Motion { enter, leave, cycle } = clip.motion;
+                let lens = [enter.map(|m| m.len), leave.map(|m| m.len), cycle.map(|c| c.len)];
+                if lens.iter().flatten().any(|len| !(1..=MAX_SAMPLE).contains(len))
+                    || cycle.is_some_and(|c| !(0..c.len).contains(&c.from))
+                {
+                    return Err("motion out of range");
                 }
                 if let Some(transition) = clip.transition {
                     if track.kind == Kind::Audio || !track.touches(i) {

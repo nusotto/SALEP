@@ -100,13 +100,14 @@ mod tests {
         let clip = e.apply(InsertText { style: style("a"), track: None, at: 0 }, false).unwrap().unwrap();
         let before = e.project().clone();
         for x in 1..50 {
-            let placement = Placement { x, y: 0, scale: 1000 };
-            e.apply(SetPlacement { clip, placement }, x > 1).unwrap();
+            let placement = Placement { x, ..Placement::default() };
+            e.apply(SetPlacement { clip, placement, at: 0 }, x > 1).unwrap();
         }
         e.undo();
         assert_eq!(*e.project(), before);
         // After an undo there is no open gesture to merge into.
-        e.apply(SetPlacement { clip, placement: Placement { x: 9, y: 9, scale: 100 } }, true).unwrap();
+        let placement = Placement { x: 9, ..Placement::default() };
+        e.apply(SetPlacement { clip, placement, at: 0 }, true).unwrap();
         e.undo();
         assert_eq!(*e.project(), before);
     }

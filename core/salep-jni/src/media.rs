@@ -55,17 +55,24 @@ impl Host for JavaHost {
         })
     }
 
-    fn text(&self, style: &TextStyle, canvas: (u32, u32), scale: u32) -> Option<Lettering> {
+    fn text(
+        &self,
+        style: &TextStyle,
+        canvas: (u32, u32),
+        scale: u32,
+        letters: Option<u32>,
+    ) -> Option<Lettering> {
         let style = serde_json::to_string(style).ok()?;
         self.call(|env| {
             let style = env.new_string(style)?;
-            let numbers = [canvas.0, canvas.1, scale].map(|n| JValue::Int(n as jint));
+            let letters = letters.map_or(-1, |n| n as jint);
+            let numbers = [canvas.0 as jint, canvas.1 as jint, scale as jint, letters].map(JValue::Int);
             let drawn = env
                 .call_method(
                     &self.object,
                     "rasterizeText",
-                    "(Ljava/lang/String;III)Lapp/salep/editor/media/DrawnText;",
-                    &[(&style).into(), numbers[0], numbers[1], numbers[2]],
+                    "(Ljava/lang/String;IIII)Lapp/salep/editor/media/DrawnText;",
+                    &[(&style).into(), numbers[0], numbers[1], numbers[2], numbers[3]],
                 )?
                 .l()?;
             if drawn.is_null() {

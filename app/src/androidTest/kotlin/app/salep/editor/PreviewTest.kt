@@ -149,7 +149,7 @@ class PreviewTest {
         waitFor("a title") { boxHeight() > 0 }
         val plain = boxHeight()
         for (scale in listOf(2000, 2500)) {
-            p.apply(Command.SetPlacement(title, Placement(500, 500, scale)))
+            p.apply(Command.SetPlacement(title, Placement(500, 500, scale), 0))
             main { engine.setProject(p) }
             val expected = plain * scale / 1000
             waitFor("$plain rows become $expected") { boxHeight() in expected - 4..expected + 4 }

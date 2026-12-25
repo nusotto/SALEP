@@ -4,6 +4,7 @@ use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 
 use glow::HasContext;
+use salep_core::model::Crop as Cut;
 use salep_core::plan::Quad;
 use salep_core::transition::TransitionKind;
 
@@ -20,6 +21,8 @@ pub struct DrawItem {
     pub external: bool,
     /// Where the corners of the quad look in the texture, in the order of [`uv_for`].
     pub uv: [f32; 8],
+    /// From 0 to 1.
+    pub opacity: f32,
 }
 
 /// What one track adds to the canvas.
@@ -59,12 +62,25 @@ pub fn uv_for(crop: Crop, buffer: (u32, u32), rotation: u16) -> [f32; 8] {
     [tl.0, tl.1, tr.0, tr.1, bl.0, bl.1, br.0, br.1]
 }
 
+/// The corners of what a crop leaves of a picture that is seen through `uv`, and the other way
+/// round in a mirror.
+pub fn cut(uv: [f32; 8], crop: Cut, mirror: bool) -> [f32; 8] {
+    let [left, top, right, bottom] =
+        [crop.left, crop.top, 1000 - crop.right, 1000 - crop.bottom].map(|v| v as f32 / 1000.0);
+    let (left, right) = if mirror { (right, left) } else { (left, right) };
+    let look = |x: f32, y: f32| [0, 1].map(|i| uv[i] + (uv[2 + i] - uv[i]) * x + (uv[4 + i] - uv[i]) * y);
+    let [tl, tr, bl, br] = [look(left, top), look(right, top), look(left, bottom), look(right, bottom)];
+    [tl[0], tl[1], tr[0], tr[1], bl[0], bl[1], br[0], br[1]]
+}
+
 const VERTEX: &str = "#version 300 es
 in vec2 position;
 in vec2 corner;
 out vec2 uv;
+out vec2 place;
 void main() {
     uv = corner;
+    place = vec2(gl_VertexID & 1, gl_VertexID >> 1);
     gl_Position = vec4(position, 0.0, 1.0);
 }";
 
@@ -73,8 +89,9 @@ precision mediump float;
 uniform sampler2D picture;
 in highp vec2 uv;
 out vec4 color;
+float shade();
 void main() {
-    color = texture(picture, uv);
+    color = texture(picture, uv) * shade();
 }";
 
 const VIDEO: &str = "#version 300 es
@@ -83,8 +100,22 @@ precision mediump float;
 uniform samplerExternalOES picture;
 in highp vec2 uv;
 out vec4 color;
+float shade();
 void main() {
-    color = vec4(texture(picture, uv).rgb, 1.0);
+    color = vec4(texture(picture, uv).rgb, 1.0) * shade();
+}";
+
+/// Goes with both: how opaque a layer is. A slanted edge fades out over its last pixel, as nothing
+/// else would keep it from looking like stairs.
+const SHADE: &str = "
+uniform float opacity;
+// How large the layer is on the screen, or nothing for one with straight edges.
+uniform highp vec2 size;
+in highp vec2 place;
+float shade() {
+    if (size.x <= 0.0) return opacity;
+    highp vec2 inside = min(place, 1.0 - place) * size;
+    return opacity * clamp(min(inside.x, inside.y), 0.0, 1.0);
 }";
 
 const POSITION: u32 = 0;
@@ -92,6 +123,21 @@ const CORNER: u32 = 1;
 
 /// Texture corners that show all of a texture.
 pub const WHOLE: [f32; 8] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+
+/// What draws one layer, and where to tell it about that.
+struct Painter {
+    program: glow::Program,
+    opacity: Option<glow::UniformLocation>,
+    size: Option<glow::UniformLocation>,
+}
+
+impl Painter {
+    unsafe fn new(gl: &glow::Context, picture: &str) -> Result<Self, Error> {
+        let program = program(gl, &format!("{picture}{SHADE}"))?;
+        let place = |name| gl.get_uniform_location(program, name);
+        Ok(Self { program, opacity: place("opacity"), size: place("size") })
+    }
+}
 
 /// The program for one kind of transition.
 struct Mix {
@@ -109,9 +155,9 @@ struct Aside {
 
 pub struct Compositor {
     gl: Rc<glow::Context>,
-    picture: glow::Program,
+    picture: Painter,
     /// Built on first use, because it needs an extension that only video asks for.
-    video: OnceCell<Option<glow::Program>>,
+    video: OnceCell<Option<Painter>>,
     mixes: RefCell<Vec<Mix>>,
     asides: RefCell<Vec<Aside>>,
     corners: glow::Buffer,
@@ -121,7 +167,7 @@ pub struct Compositor {
 impl Compositor {
     pub fn new(gl: Rc<glow::Context>) -> Result<Self, Error> {
         unsafe {
-            let picture = program(&gl, PICTURE)?;
+            let picture = Painter::new(&gl, PICTURE)?;
             let layout = gl.create_vertex_array().map_err(Error)?;
             let corners = gl.create_buffer().map_err(Error)?;
             gl.bind_vertex_array(Some(layout));
@@ -154,9 +200,9 @@ impl Compositor {
             let mut asides = 0;
             for picture in pictures {
                 match picture {
-                    Picture::One(item) => self.draw_item(canvas, item),
+                    Picture::One(item) => self.draw_item(canvas, viewport, item),
                     Picture::Passing(passing) => {
-                        self.draw_passing(canvas, passing, asides);
+                        self.draw_passing(canvas, viewport, passing, asides);
                         asides += 2;
                     }
                 }
@@ -181,14 +227,18 @@ impl Compositor {
     }
 
     /// Draws one layer onto the current target.
-    unsafe fn draw_item(&self, canvas: (u32, u32), item: &DrawItem) {
-        let (program, target) = if item.external {
-            let Some(video) = self.video_program() else { return };
+    unsafe fn draw_item(&self, canvas: (u32, u32), viewport: (u32, u32), item: &DrawItem) {
+        let (painter, target) = if item.external {
+            let Some(video) = self.video_painter() else { return };
             (video, EXTERNAL)
         } else {
-            (self.picture, glow::TEXTURE_2D)
+            (&self.picture, glow::TEXTURE_2D)
         };
-        self.gl.use_program(Some(program));
+        let Quad { w, h, turn, .. } = item.quad;
+        let zoom = if turn % 90.0 == 0.0 { 0.0 } else { viewport.0 as f32 / canvas.0 as f32 };
+        self.gl.use_program(Some(painter.program));
+        self.gl.uniform_1_f32(painter.opacity.as_ref(), item.opacity);
+        self.gl.uniform_2_f32(painter.size.as_ref(), w * zoom, h * zoom);
         self.gl.bind_texture(target, Some(item.texture));
         self.draw_quad(canvas, item.quad, item.uv);
     }
@@ -233,7 +283,7 @@ impl Compositor {
             gl.clear_color(0.0, 0.0, 0.0, 0.0);
             gl.clear(glow::COLOR_BUFFER_BIT);
             if let Some(item) = layer {
-                self.draw_item(canvas, item);
+                self.draw_item(canvas, viewport, item);
             }
             gl.bind_texture(glow::TEXTURE_2D, Some(asides[i].texture));
             let smaller = if transitions::looks_from_afar(kind) {
@@ -248,7 +298,7 @@ impl Compositor {
     }
 
     /// Mixes two layers that were drawn aside. `first` counts them.
-    unsafe fn draw_passing(&self, canvas: (u32, u32), passing: &Passing, first: usize) {
+    unsafe fn draw_passing(&self, canvas: (u32, u32), viewport: (u32, u32), passing: &Passing, first: usize) {
         let gl = &self.gl;
         // What went wrong was told to whoever prepared it.
         let _ = self.prepare(passing.kind);
@@ -258,7 +308,7 @@ impl Compositor {
         let (Some(program), Some([from, to])) = (program, asides.get(first..first + 2)) else {
             let nearer = if passing.at < 0.5 { &passing.from } else { &passing.to };
             if let Some(item) = nearer {
-                self.draw_item(canvas, item);
+                self.draw_item(canvas, viewport, item);
             }
             return;
         };
@@ -272,7 +322,7 @@ impl Compositor {
         gl.bind_texture(glow::TEXTURE_2D, Some(to.texture));
         gl.active_texture(glow::TEXTURE0);
         gl.bind_texture(glow::TEXTURE_2D, Some(from.texture));
-        let all = Quad { x: 0.0, y: 0.0, w: canvas.0 as f32, h: canvas.1 as f32 };
+        let all = Quad { x: 0.0, y: 0.0, w: canvas.0 as f32, h: canvas.1 as f32, turn: 0.0 };
         self.draw_quad(canvas, all, WHOLE);
     }
 
@@ -314,17 +364,17 @@ impl Compositor {
         unsafe { self.gl.delete_texture(texture) }
     }
 
-    fn video_program(&self) -> Option<glow::Program> {
-        *self.video.get_or_init(|| unsafe { program(&self.gl, VIDEO) }.ok())
+    fn video_painter(&self) -> Option<&Painter> {
+        self.video.get_or_init(|| unsafe { Painter::new(&self.gl, VIDEO) }.ok()).as_ref()
     }
 }
 
 impl Drop for Compositor {
     fn drop(&mut self) {
         unsafe {
-            self.gl.delete_program(self.picture);
+            self.gl.delete_program(self.picture.program);
             if let Some(Some(video)) = self.video.get() {
-                self.gl.delete_program(*video);
+                self.gl.delete_program(video.program);
             }
             for program in self.mixes.take().into_iter().filter_map(|m| m.program) {
                 self.gl.delete_program(program);
@@ -367,10 +417,26 @@ impl Aside {
 
 /// Position and texture corner of each vertex, ready for the GPU.
 fn corners(canvas: (u32, u32), quad: Quad, uv: [f32; 8]) -> [u8; 64] {
-    let Quad { x, y, w, h } = quad;
+    let Quad { x, y, w, h, turn } = quad;
+    // Right angles come out exact, so that straight edges stay straight.
+    let (sin, cos) = match turn.rem_euclid(360.0) {
+        0.0 => (0.0, 1.0),
+        90.0 => (1.0, 0.0),
+        180.0 => (0.0, -1.0),
+        270.0 => (-1.0, 0.0),
+        turn => turn.to_radians().sin_cos(),
+    };
+    let around = |px: f32, py: f32| {
+        if sin == 0.0 && cos == 1.0 {
+            return (px, py);
+        }
+        let (mx, my) = (x + w / 2.0, y + h / 2.0);
+        (mx + (px - mx) * cos - (py - my) * sin, my + (px - mx) * sin + (py - my) * cos)
+    };
     let mut bytes = [0; 64];
     let mut out = bytes.chunks_exact_mut(4);
     for (i, (px, py)) in [(x, y), (x + w, y), (x, y + h), (x + w, y + h)].into_iter().enumerate() {
+        let (px, py) = around(px, py);
         let position = [px / canvas.0 as f32 * 2.0 - 1.0, 1.0 - py / canvas.1 as f32 * 2.0];
         for value in position.into_iter().chain([uv[2 * i], uv[2 * i + 1]]) {
             if let Some(slot) = out.next() {
@@ -448,7 +514,10 @@ mod tests {
         let corners = |rotation| {
             let uv = uv_for((0, 0, 2, 2), (2, 2), rotation);
             let all = quad(0.0, 0.0, 40.0, 40.0);
-            s.draw((40, 40), &[Picture::One(DrawItem { quad: all, texture: four, external: false, uv })]);
+            s.draw(
+                (40, 40),
+                &[Picture::One(DrawItem { quad: all, texture: four, external: false, uv, opacity: 1.0 })],
+            );
             [s.at(2, 2), s.at(37, 2), s.at(2, 37), s.at(37, 37)]
         };
         assert_eq!(corners(0), [RED, GREEN, BLUE, WHITE]);
@@ -471,11 +540,96 @@ mod tests {
                 texture: padded,
                 external: false,
                 uv,
+                opacity: 1.0,
             })],
         );
         for x in [0, 30, 59] {
             assert_eq!(s.at(x, 10), RED, "column {x}");
         }
+    }
+
+    #[test]
+    fn a_turned_layer_turns_clockwise_around_its_centre() {
+        let s = Stage::new((60, 60));
+        let four = s.picture(2, 2, &[RED, GREEN, BLUE, WHITE]);
+        let corners = |turn: f32| {
+            let quad = Quad { turn, ..quad(10.0, 20.0, 40.0, 20.0) };
+            let uv = uv_for((0, 0, 2, 2), (2, 2), 0);
+            s.draw((60, 60), &[Picture::One(DrawItem { uv, ..item(four, quad) })]);
+            // Standing upright it reaches from 20 to 40 across and from 10 to 50 down.
+            [s.at(22, 12), s.at(37, 12), s.at(22, 47), s.at(37, 47)]
+        };
+        assert_eq!(corners(90.0), [BLUE, RED, WHITE, GREEN]);
+        assert_eq!(corners(-90.0), [GREEN, WHITE, RED, BLUE]);
+        assert_eq!(corners(450.0), [BLUE, RED, WHITE, GREEN]);
+        assert_eq!(corners(0.0), [BLACK; 4]);
+        // Canvas pixels are square on any screen. The tips fade away with the edges.
+        let red = s.picture(1, 1, &[RED]);
+        let square = Quad { turn: 45.0, ..quad(100.0, 100.0, 100.0, 100.0) };
+        s.draw((300, 300), &[one(red, square)]);
+        let reach = |line: Vec<[u8; 4]>| line.iter().filter(|c| c[0] > 127).count();
+        let across = reach((0..60).map(|x| s.at(x, 30)).collect());
+        let down = reach((0..60).map(|y| s.at(30, y)).collect());
+        assert!((26..=29).contains(&across) && across == down, "{across} by {down}");
+    }
+
+    #[test]
+    fn slanted_edges_are_smooth_and_straight_ones_sharp() {
+        let s = Stage::new((60, 60));
+        let white = s.picture(1, 1, &[WHITE]);
+        let greys = |turn| {
+            let quad = Quad { turn, ..quad(15.0, 15.0, 30.0, 30.0) };
+            s.draw((60, 60), &[one(white, quad)]);
+            s.all().iter().filter(|c| (20..235).contains(&c[0])).count()
+        };
+        for straight in [0.0, 90.0, 180.0, -270.0, 360.0] {
+            assert_eq!(greys(straight), 0, "{straight}");
+        }
+        assert!(greys(10.0) > 60, "{}", greys(10.0));
+    }
+
+    #[test]
+    fn a_faint_layer_lets_the_picture_through() {
+        let s = Stage::new((10, 10));
+        let (red, blue) = (s.picture(1, 1, &[RED]), s.picture(1, 1, &[BLUE]));
+        let all = quad(0.0, 0.0, 10.0, 10.0);
+        let faint = |opacity| DrawItem { opacity, ..item(blue, all) };
+        s.draw((10, 10), &[one(red, all), Picture::One(faint(0.25))]);
+        let [r, _, b, a] = s.at(5, 5);
+        assert!(r.abs_diff(191) <= 1 && b.abs_diff(64) <= 1 && a == 255, "{r} {b} {a}");
+        s.draw((10, 10), &[one(red, all), Picture::One(faint(0.0))]);
+        assert_eq!(s.at(5, 5), RED);
+        // In a transition too.
+        let passing = Passing {
+            from: Some(faint(0.5)),
+            to: Some(faint(0.5)),
+            kind: TransitionKind::Crossfade,
+            at: 0.5,
+        };
+        s.draw((10, 10), &[one(red, all), Picture::Passing(passing)]);
+        assert!(s.at(5, 5)[0].abs_diff(128) <= 2, "{:?}", s.at(5, 5));
+    }
+
+    #[test]
+    fn a_crop_shows_a_part_and_a_mirror_the_other_way_round() {
+        let s = Stage::new((40, 40));
+        let four = s.picture(2, 2, &[RED, GREEN, BLUE, WHITE]);
+        let look = |rotation, crop: (u16, u16, u16, u16), mirror| {
+            let crop = Cut { left: crop.0, top: crop.1, right: crop.2, bottom: crop.3 };
+            let uv = cut(uv_for((0, 0, 2, 2), (2, 2), rotation), crop, mirror);
+            s.draw((40, 40), &[Picture::One(DrawItem { uv, ..item(four, quad(0.0, 0.0, 40.0, 40.0)) })]);
+            [s.at(1, 1), s.at(38, 1), s.at(1, 38), s.at(38, 38)]
+        };
+        let none = (0, 0, 0, 0);
+        assert_eq!(look(0, none, false), [RED, GREEN, BLUE, WHITE]);
+        assert_eq!(look(0, none, true), [GREEN, RED, WHITE, BLUE]);
+        // Down to a quarter: only one colour is left, far enough from the others.
+        assert_eq!(look(0, (750, 0, 0, 750), false), [GREEN; 4]);
+        assert_eq!(look(0, (0, 800, 800, 0), true), [BLUE; 4]);
+        // Of the picture as it stands upright, whichever way it was filmed.
+        assert_eq!(look(90, none, true), [RED, BLUE, GREEN, WHITE]);
+        assert_eq!(look(90, (750, 0, 0, 750), false), [RED; 4]);
+        assert_eq!(look(270, (0, 750, 750, 0), false), [RED; 4]);
     }
 
     #[test]

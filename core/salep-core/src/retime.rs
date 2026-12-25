@@ -6,6 +6,7 @@
 use crate::edit::{make_way, open_clip, sound_end, split, track_end, EditError, Grid, Result, STILL_SAMPLES};
 use crate::magnet::Ties;
 use crate::model::{Clip, Content, Kind, Project};
+use crate::pose::Motion;
 
 /// Speeds are in thousandths.
 pub const NORMAL_SPEED: u32 = 1000;
@@ -37,8 +38,10 @@ impl Project {
         })
     }
 
-    /// Begins a clip `by` units further on in its source.
+    /// Begins a clip `by` units further on, in its source and in how it moves.
     pub fn skip(&self, clip: &mut Clip, by: i64) {
+        clip.move_keys(|at| at - by);
+        clip.motion.skip(by);
         if self.reach(clip).is_none() {
             return;
         }
@@ -82,7 +85,9 @@ pub(crate) fn set_speed(p: &mut Project, ties: &mut Ties, id: u32, speed: u32) -
     }
     let (was, len) = (clip.speed as i64, new.len);
     let is = speed as i64;
-    ties.inside(id, |k| ((k * was + is / 2) / is).min(len));
+    let moment = |k: i64| (2 * k * was + is).div_euclid(2 * is);
+    ties.inside(id, |k| moment(k).min(len));
+    new.move_keys(moment);
     p.tracks[t].clips[c] = new;
     make_way(p, t, c + 1)?;
     Ok(Some(id))
@@ -101,6 +106,9 @@ pub(crate) fn freeze(p: &mut Project, ties: &mut Ties, id: u32, at: i64) -> Resu
         return Err(EditError::OutsideClip);
     }
     let mut still = Clip {
+        placement: clip.placement_at(frame - clip.start),
+        keys: Vec::new(),
+        motion: Motion::default(),
         start: frame,
         len: p.rate().sample_to_frame_round(STILL_SAMPLES),
         source_in: clip.position(frame - clip.start) / 1000,
@@ -115,6 +123,7 @@ pub(crate) fn freeze(p: &mut Project, ties: &mut Ties, id: u32, at: i64) -> Resu
     if cut == 0 {
         // The cut before it stays as it looks.
         still.transition = p.tracks[t].clips[c].transition.take();
+        still.motion.enter = p.tracks[t].clips[c].motion.enter.take();
         p.tracks[t].clips.insert(c, still);
         make_way(p, t, c + 1)?;
     } else {

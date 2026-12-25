@@ -86,6 +86,24 @@ class TextPainterTest {
     }
 
     @Test
+    fun `half written text is in its place already`() {
+        val style = TextStyle("Şeker 🍬 ve\nsalep", background = 0xFF0000FF)
+        val whole = paintText(style, 1920, 1080, 1)!!.bitmap
+        fun written(letters: Int) = paintText(style, 1920, 1080, 1, letters)!!.bitmap
+        fun same(a: Bitmap, b: Bitmap, x: IntRange, y: IntRange) = x.all { i -> y.all { j -> a.getPixel(i, j) == b.getPixel(i, j) } }
+        val (across, down) = (0 until whole.width) to (0 until whole.height)
+        val upper = 0 until whole.height * 2 / 5
+        // Up to the sweet, which is one character of two halves.
+        val line = written(10)
+        assertEquals(whole.width to whole.height, line.width to line.height)
+        assertTrue("the first line is there", same(line, whole, across, upper))
+        assertTrue("the second is not", !same(line, whole, across, down))
+        assertTrue("its box is empty", same(line, written(0), across, whole.height * 3 / 5 until whole.height))
+        assertTrue("all is there", same(written(16), whole, across, down))
+        assertTrue("letters come one by one", !same(written(1), written(2), across, upper))
+    }
+
+    @Test
     fun `nothing to draw gives nothing`() {
         assertNull(paintText(TextStyle("  \n"), 1920, 1080, 1))
     }

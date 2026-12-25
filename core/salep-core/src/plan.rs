@@ -1,6 +1,7 @@
 //! What to draw and what to play at a given moment. Preview and export both work from this.
 
-use crate::model::{Clip, Content, Kind, Placement, Project, TextStyle, Track};
+use crate::model::{Clip, Content, Crop, Kind, Project, TextStyle, Track};
+use crate::pose::{pose, Pose};
 use crate::retime::NORMAL_SPEED;
 use crate::time::SAMPLE_RATE;
 use crate::transition::TransitionKind;
@@ -9,7 +10,9 @@ use crate::transition::TransitionKind;
 pub struct Layer {
     pub clip: u32,
     pub source: LayerSource,
-    pub placement: Placement,
+    pub pose: Pose,
+    pub crop: Crop,
+    pub mirror: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -63,16 +66,17 @@ fn drawn(p: &Project, track: &Track, frame: i64) -> Option<Drawn> {
     for cut in [next, next.saturating_sub(1)] {
         let Some(passage) = track.passage(cut) else { continue };
         if let Some(at) = passage.at(frame) {
-            let from = layer(p, &track.clips[cut - 1], frame)?;
-            let to = layer(p, &track.clips[cut], frame)?;
+            let from = layer(p, track, cut - 1, frame)?;
+            let to = layer(p, track, cut, frame)?;
             return Some(Drawn::Passing { from, to, kind: passage.kind, at });
         }
     }
-    let clip = &track.clips[next.checked_sub(1)?];
-    (frame < clip.end()).then(|| layer(p, clip, frame)).flatten().map(Drawn::One)
+    let i = next.checked_sub(1)?;
+    (frame < track.clips[i].end()).then(|| layer(p, track, i, frame)).flatten().map(Drawn::One)
 }
 
-fn layer(p: &Project, clip: &Clip, frame: i64) -> Option<Layer> {
+fn layer(p: &Project, track: &Track, i: usize, frame: i64) -> Option<Layer> {
+    let clip = &track.clips[i];
     let source = match &clip.content {
         Content::Text { style } => LayerSource::Text(style.clone()),
         Content::Media { asset } => match p.asset(*asset)?.kind {
@@ -81,7 +85,8 @@ fn layer(p: &Project, clip: &Clip, frame: i64) -> Option<Layer> {
             _ => return None,
         },
     };
-    Some(Layer { clip: clip.id, source, placement: clip.placement })
+    let Clip { id, crop, mirror, .. } = *clip;
+    Some(Layer { clip: id, source, pose: pose(track, i, frame), crop, mirror })
 }
 
 /// A transition shows clips beyond their ends. Where the source has nothing more, its first or
@@ -115,48 +120,50 @@ pub fn upcoming(p: &Project, frame: i64, within: i64) -> Vec<Arrival> {
             }
             if first > frame {
                 let kind = passage.map(|t| t.kind);
-                soon.extend(layer(p, clip, first).map(|layer| Arrival { layer, kind }));
+                soon.extend(layer(p, track, i, first).map(|layer| Arrival { layer, kind }));
             }
         }
     }
     soon
 }
 
-/// A rectangle in canvas pixels.
+/// A rectangle in canvas pixels, turned about its centre by so many degrees clockwise.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Quad {
     pub x: f32,
     pub y: f32,
     pub w: f32,
     pub h: f32,
+    pub turn: f32,
 }
 
 impl Quad {
     /// Divides the size around the same centre, for pictures drawn finer than they are shown.
     pub fn shrink(self, by: f32) -> Self {
         let (w, h) = (self.w / by, self.h / by);
-        Self { x: self.x + (self.w - w) / 2.0, y: self.y + (self.h - h) / 2.0, w, h }
+        Self { x: self.x + (self.w - w) / 2.0, y: self.y + (self.h - h) / 2.0, w, h, turn: self.turn }
     }
 }
 
-/// Fits a picture inside the canvas, then applies the clip's own placement.
-pub fn fit(canvas: (u32, u32), content: (u32, u32), rotation: u16, placement: Placement) -> Quad {
+/// Fits what is left of a picture inside the canvas, then puts it where it belongs.
+pub fn fit(canvas: (u32, u32), content: (u32, u32), rotation: u16, crop: Crop, pose: Pose) -> Quad {
     let (w, h) = if rotation % 180 == 90 { (content.1, content.0) } else { content };
-    let (w, h) = (w.max(1) as f32, h.max(1) as f32);
+    let rest = crop.rest();
+    let (w, h) = (w.max(1) as f32 * rest.0, h.max(1) as f32 * rest.1);
     let scale = (canvas.0 as f32 / w).min(canvas.1 as f32 / h);
-    centred(canvas, w * scale, h * scale, placement)
+    centred(canvas, w * scale, h * scale, pose)
 }
 
 /// Places a picture that is already at canvas scale, such as rendered text.
-pub fn place(canvas: (u32, u32), size: (u32, u32), placement: Placement) -> Quad {
-    centred(canvas, size.0 as f32, size.1 as f32, placement)
+pub fn place(canvas: (u32, u32), size: (u32, u32), pose: Pose) -> Quad {
+    centred(canvas, size.0 as f32, size.1 as f32, pose)
 }
 
-fn centred(canvas: (u32, u32), w: f32, h: f32, p: Placement) -> Quad {
-    let (w, h) = (w * p.scale as f32 / 1000.0, h * p.scale as f32 / 1000.0);
-    let x = canvas.0 as f32 * p.x as f32 / 1000.0 - w / 2.0;
-    let y = canvas.1 as f32 * p.y as f32 / 1000.0 - h / 2.0;
-    Quad { x, y, w, h }
+fn centred(canvas: (u32, u32), w: f32, h: f32, p: Pose) -> Quad {
+    let (w, h) = (w * p.scale / 1000.0, h * p.scale / 1000.0);
+    let x = canvas.0 as f32 * p.x / 1000.0 - w / 2.0;
+    let y = canvas.1 as f32 * p.y / 1000.0 - h / 2.0;
+    Quad { x, y, w, h, turn: p.turn }
 }
 
 /// A stretch of sound, in samples.
@@ -250,7 +257,7 @@ fn sound_of(p: &Project, track: &Track, clip: &Clip) -> Option<Segment> {
 mod tests {
     use super::*;
     use crate::edit::{Command::*, TrackFlag};
-    use crate::model::Kind;
+    use crate::model::{Kind, Placement};
     use crate::testkit::*;
     use crate::time::FrameRate;
     use crate::transition::Transition;
@@ -478,25 +485,40 @@ mod tests {
         assert_eq!(soon.kind, None);
     }
 
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> Quad {
+        Quad { x, y, w, h, turn: 0.0 }
+    }
+
     #[test]
     fn portrait_video_fits_upright() {
-        let whole = Placement::default();
-        assert_eq!(fit((1080, 1920), (1920, 1080), 90, whole), Quad { x: 0.0, y: 0.0, w: 1080.0, h: 1920.0 });
-        assert_eq!(fit((1920, 1080), (1920, 1080), 0, whole), Quad { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 });
+        let (all, whole) = (Crop::default(), Pose::from(Placement::default()));
+        assert_eq!(fit((1080, 1920), (1920, 1080), 90, all, whole), rect(0.0, 0.0, 1080.0, 1920.0));
+        assert_eq!(fit((1920, 1080), (1920, 1080), 0, all, whole), rect(0.0, 0.0, 1920.0, 1080.0));
         // A portrait clip on a landscape canvas keeps its shape between two bars.
-        assert_eq!(
-            fit((1920, 1080), (1920, 1080), 270, whole),
-            Quad { x: 656.25, y: 0.0, w: 607.5, h: 1080.0 }
-        );
-        let corner = Placement { x: 250, y: 250, scale: 500 };
-        assert_eq!(fit((1920, 1080), (640, 360), 0, corner), Quad { x: 0.0, y: 0.0, w: 960.0, h: 540.0 });
+        assert_eq!(fit((1920, 1080), (1920, 1080), 270, all, whole), rect(656.25, 0.0, 607.5, 1080.0));
+        let corner = Placement { x: 250, y: 250, scale: 500, ..Placement::default() };
+        assert_eq!(fit((1920, 1080), (640, 360), 0, all, corner.into()), rect(0.0, 0.0, 960.0, 540.0));
+    }
+
+    #[test]
+    fn what_a_crop_leaves_fits_the_canvas() {
+        let whole = Pose::from(Placement::default());
+        // The middle half of a wide picture is as high as before and half as wide.
+        let crop = Crop { left: 250, right: 250, ..Crop::default() };
+        assert_eq!(fit((1920, 1080), (1920, 1080), 0, crop, whole), rect(480.0, 0.0, 960.0, 1080.0));
+        // Sides are those of the upright picture.
+        let crop = Crop { top: 500, ..Crop::default() };
+        assert_eq!(fit((1000, 1000), (1000, 500), 90, crop, whole), rect(0.0, 0.0, 1000.0, 1000.0));
+        let turned = Placement { rotation: 300, ..Placement::default() };
+        assert_eq!(fit((1920, 1080), (1920, 1080), 0, Crop::default(), turned.into()).turn, 30.0);
     }
 
     #[test]
     fn text_keeps_its_own_size() {
-        let q = place((1000, 1000), (300, 100), Placement { x: 500, y: 900, scale: 1000 });
-        assert_eq!(q, Quad { x: 350.0, y: 850.0, w: 300.0, h: 100.0 });
-        let fine = place((1000, 1000), (600, 200), Placement { x: 500, y: 900, scale: 1000 });
+        let low = Pose::from(Placement { y: 900, ..Placement::default() });
+        let q = place((1000, 1000), (300, 100), low);
+        assert_eq!(q, rect(350.0, 850.0, 300.0, 100.0));
+        let fine = place((1000, 1000), (600, 200), low);
         assert_eq!(fine.shrink(2.0), q, "drawn with twice the detail, it looks the same");
     }
 

@@ -5,8 +5,12 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.text.Layout
+import android.text.SpannableString
+import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.text.style.CharacterStyle
+import android.text.style.UpdateAppearance
 import app.salep.editor.core.Align
 import app.salep.editor.core.TextStyle
 import kotlin.math.ceil
@@ -20,11 +24,26 @@ private const val MAX_SIDE = 4096
 /** Text, drawn with [detail] pixels side by side for each one of the canvas. Rust reads the fields. */
 internal class DrawnText(@JvmField val bitmap: Bitmap, @JvmField val detail: Float)
 
+/** Leaves the room for letters that are not to be seen yet. */
+private object Unwritten : CharacterStyle(), UpdateAppearance {
+    override fun updateDrawState(paint: TextPaint) {
+        paint.color = 0
+        paint.clearShadowLayer()
+    }
+}
+
 /**
  * Draws text for a canvas of the given size, [scale] times finer, or as much as a texture can hold.
  * The bitmap is just large enough for the text and its box; null when there is nothing to see.
+ * Unless [letters] is negative, only that many characters show, each in its final place.
  */
-internal fun paintText(style: TextStyle, canvasWidth: Int, canvasHeight: Int, scale: Int): DrawnText? {
+internal fun paintText(
+    style: TextStyle,
+    canvasWidth: Int,
+    canvasHeight: Int,
+    scale: Int,
+    letters: Int = -1,
+): DrawnText? {
     if (style.text.isBlank()) return null
     val paint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
         color = style.color.toInt()
@@ -47,7 +66,12 @@ internal fun paintText(style: TextStyle, canvasWidth: Int, canvasHeight: Int, sc
         Align.Center -> Layout.Alignment.ALIGN_CENTER
         Align.End -> Layout.Alignment.ALIGN_OPPOSITE
     }
-    fun layout(width: Int) = StaticLayout.Builder.obtain(style.text, 0, style.text.length, paint, width)
+    val written = SpannableString(style.text)
+    if (letters in 0 until style.text.codePointCount(0, style.text.length)) {
+        val from = style.text.offsetByCodePoints(0, letters)
+        written.setSpan(Unwritten, from, written.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
+    fun layout(width: Int) = StaticLayout.Builder.obtain(written, 0, written.length, paint, width)
         .setAlignment(alignment).build()
 
     // Wrapped lines are shorter than the room they were given; the box follows the text.

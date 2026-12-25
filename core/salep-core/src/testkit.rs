@@ -29,6 +29,10 @@ pub fn style(text: &str) -> TextStyle {
         bold: false,
         italic: false,
         align: Align::Center,
+        font: String::new(),
+        outline: 0,
+        outline_color: 0,
+        shadow: 0,
     }
 }
 

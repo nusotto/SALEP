@@ -405,12 +405,12 @@ class EditorViewModel(
         gestureX += dx
         gestureY += dy
         gestureScale *= zoom
-        val placement = Placement(
-            from.x + (gestureX * 1000).roundToInt(),
-            from.y + (gestureY * 1000).roundToInt(),
-            (from.scale * gestureScale).roundToInt(),
+        val placement = from.copy(
+            x = from.x + (gestureX * 1000).roundToInt(),
+            y = from.y + (gestureY * 1000).roundToInt(),
+            scale = (from.scale * gestureScale).roundToInt(),
         )
-        if (run(Command.SetPlacement(clip.id, placement), merging) != null) merging = true
+        if (run(Command.SetPlacement(clip.id, placement, playhead), merging) != null) merging = true
     }
 
     fun finishPlacing() {

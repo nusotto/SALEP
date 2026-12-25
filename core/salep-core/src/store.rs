@@ -63,7 +63,7 @@ pub fn load(text: &str) -> Result<Project, LoadError> {
 mod tests {
     use super::*;
     use crate::edit::Command::*;
-    use crate::model::{Kind, Project};
+    use crate::model::{Crop, Kind, Placement, Project, TextStyle};
     use crate::testkit::*;
     use crate::time::SAMPLE_RATE;
     use crate::transition::{Transition, TransitionKind};
@@ -120,6 +120,42 @@ mod tests {
         assert_eq!(p.duration_frames(), 300);
         // Nothing new is in use, so apart from its version the file stays the same.
         assert_eq!(save(&p), OLD.replace("\"version\":1", "\"version\":2"));
+    }
+
+    #[test]
+    fn how_a_clip_looks_and_moves_is_kept_and_checked() {
+        use crate::pose::{Cycle, CycleKind, Motion, Move, MoveKind};
+        let mut p = sample();
+        let (film, title) = (p.tracks[1].clips[0].id, p.tracks[2].clips[0].id);
+        let motion = Motion {
+            enter: Some(Move { kind: MoveKind::Type, len: 12 }),
+            leave: None,
+            cycle: Some(Cycle { kind: CycleKind::Swing, len: 40, from: 3 }),
+        };
+        p.run(SetMotion { clip: title, motion }).unwrap();
+        p.run(SetCrop { clip: film, crop: Crop { left: 10, top: 20, right: 30, bottom: 40 } }).unwrap();
+        p.run(SetMirror { clip: film, on: true }).unwrap();
+        let placement = Placement { rotation: 450, opacity: 500, ..Placement::default() };
+        for f in [0, 30] {
+            p.run(SetKey { clip: film, at: p.at(f), on: true }).unwrap();
+            p.run(SetPlacement { clip: film, placement, at: p.at(f) }).unwrap();
+        }
+        let styled =
+            TextStyle { font: "lobster".into(), outline: 60, outline_color: 1, shadow: 2, ..style("a") };
+        p.run(SetText { clip: title, style: styled }).unwrap();
+        let text = save(&p);
+        assert_eq!(load(&text).unwrap().tracks, p.tracks);
+        assert!(text.contains(
+            r#""motion":{"enter":{"kind":"type","len":12},"cycle":{"kind":"swing","len":40,"from":3}}"#
+        ));
+        let damaged = |old: &str, new: &str| {
+            assert!(text.contains(old), "{old} in {text}");
+            assert!(matches!(load(&text.replace(old, new)), Err(LoadError::Damaged(_))), "{new}");
+        };
+        damaged("\"len\":40", "\"len\":0");
+        damaged("\"from\":3", "\"from\":40");
+        damaged("\"at\":30", "\"at\":0");
+        damaged("\"right\":30", "\"right\":990");
     }
 
     #[test]

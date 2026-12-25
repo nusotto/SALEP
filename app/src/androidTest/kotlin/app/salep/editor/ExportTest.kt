@@ -139,11 +139,11 @@ class ExportTest {
         val video = p.put("turned.mp4", 0)
         // Green with yellow in the top left, taken with a turned camera: likewise.
         val photo = p.put("photo.jpg", 0)
-        p.apply(Command.SetPlacement(video, Placement(250, 500, 1000)))
-        p.apply(Command.SetPlacement(photo, Placement(750, 500, 1000)))
+        p.apply(Command.SetPlacement(video, Placement(250, 500, 1000), 0))
+        p.apply(Command.SetPlacement(photo, Placement(750, 500, 1000), 0))
         val style = TextStyle("M", size = 200, color = 0xFFFFFFFF, background = 0xFF000000)
         val text = p.apply(Command.InsertText(style, null, 0))!!
-        p.apply(Command.SetPlacement(text, Placement(500, 500, 1000)))
+        p.apply(Command.SetPlacement(text, Placement(500, 500, 1000), 0))
         assertEquals(listOf(Kind.Video, Kind.Image, Kind.Text), p.state.value.tracks.map { it.kind })
 
         val picture = frames(p.export(), listOf(3)).single()

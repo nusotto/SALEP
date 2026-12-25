@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::composition::Composition;
 use crate::magnet::{self, nearest_cut, Ties};
-use crate::model::{Asset, Clip, Content, Kind, Placement, Project, TextStyle, Track};
+use crate::model::{Asset, Clip, Content, Crop, Kind, Placement, Project, TextStyle, Track};
 use crate::place::nearest_gap;
+use crate::pose::Motion;
 use crate::retime;
 use crate::time::{FrameRate, SAMPLE_RATE};
 use crate::transition::Transition;
@@ -23,6 +24,8 @@ pub const MAX_SAMPLE: i64 = 24 * 3600 * SAMPLE_RATE;
 pub const FAR_SAMPLE: i64 = 100 * MAX_SAMPLE;
 /// Length of a new still or title.
 pub(crate) const STILL_SAMPLES: i64 = 3 * SAMPLE_RATE;
+/// The thickest line around letters, in thousandths of their height.
+const MAX_OUTLINE: u16 = 200;
 /// A nudge on a sample-accurate track moves one millisecond.
 const NUDGE_SAMPLES: i64 = SAMPLE_RATE / 1000;
 
@@ -97,9 +100,29 @@ pub enum Command {
         clip: u32,
         style: TextStyle,
     },
+    /// Where the clip is on the canvas. Once it has keys, that is only so at `at`.
     SetPlacement {
         clip: u32,
         placement: Placement,
+        at: i64,
+    },
+    /// Holds on to where the clip is at `at`, or lets go of that again.
+    SetKey {
+        clip: u32,
+        at: i64,
+        on: bool,
+    },
+    SetMotion {
+        clip: u32,
+        motion: Motion,
+    },
+    SetCrop {
+        clip: u32,
+        crop: Crop,
+    },
+    SetMirror {
+        clip: u32,
+        on: bool,
     },
     /// In thousandths: 500 is slow motion, half as fast.
     SetSpeed {
@@ -294,16 +317,41 @@ fn change(p: &mut Project, ties: &mut Ties, command: Command) -> Result<Option<u
             }
             Ok(Some(clip))
         }
-        SetPlacement { clip, placement } => {
-            let (t, c) = open_clip(p, clip)?;
-            if p.tracks[t].kind == Kind::Audio {
+        SetPlacement { clip, placement, at } => {
+            let at = p.rate().sample_to_frame_round(at.clamp(0, FAR_SAMPLE));
+            let seen = open_picture(p, clip)?;
+            seen.put((at - seen.start).clamp(0, seen.len - 1), placement.held());
+            Ok(Some(clip))
+        }
+        SetKey { clip, at, on } => {
+            let at = p.rate().sample_to_frame_round(at.clamp(0, FAR_SAMPLE));
+            let seen = open_picture(p, clip)?;
+            let k = at - seen.start;
+            if !(0..seen.len).contains(&k) {
+                return Err(EditError::OutsideClip);
+            }
+            if on {
+                seen.set_key(k, seen.placement_at(k));
+            } else {
+                seen.drop_key(k);
+            }
+            Ok(Some(clip))
+        }
+        SetMotion { clip, motion } => {
+            let rate = p.rate();
+            let seen = open_picture(p, clip)?;
+            if motion.writes() && !matches!(seen.content, Content::Text { .. }) {
                 return Err(EditError::Incompatible);
             }
-            p.tracks[t].clips[c].placement = Placement {
-                x: placement.x.clamp(-1000, 2000),
-                y: placement.y.clamp(-1000, 2000),
-                scale: placement.scale.clamp(50, 8000),
-            };
+            seen.motion = motion.held(rate);
+            Ok(Some(clip))
+        }
+        SetCrop { clip, crop } => {
+            open_media(p, clip)?.crop = crop.held();
+            Ok(Some(clip))
+        }
+        SetMirror { clip, on } => {
+            open_media(p, clip)?.mirror = on;
             Ok(Some(clip))
         }
         SetSpeed { clip, speed } => retime::set_speed(p, ties, clip, speed),
@@ -445,11 +493,29 @@ pub(crate) fn open_clip(p: &Project, id: u32) -> Result<(usize, usize)> {
     }
 }
 
+/// A clip that is seen and not heard.
+fn open_picture(p: &mut Project, id: u32) -> Result<&mut Clip> {
+    let (t, c) = open_clip(p, id)?;
+    if p.tracks[t].kind == Kind::Audio {
+        return Err(EditError::Incompatible);
+    }
+    Ok(&mut p.tracks[t].clips[c])
+}
+
+/// A clip that shows a video or a picture.
+fn open_media(p: &mut Project, id: u32) -> Result<&mut Clip> {
+    let clip = open_picture(p, id)?;
+    match clip.content {
+        Content::Media { .. } => Ok(clip),
+        Content::Text { .. } => Err(EditError::Incompatible),
+    }
+}
+
 fn checked(style: TextStyle) -> Result<TextStyle> {
     if style.text.trim().is_empty() {
         return Err(EditError::Invalid);
     }
-    Ok(TextStyle { size: style.size.clamp(10, 500), ..style })
+    Ok(TextStyle { size: style.size.clamp(10, 500), outline: style.outline.min(MAX_OUTLINE), ..style })
 }
 
 /// The main track, new and below everything else if there is none yet; `None` while it is locked.
@@ -723,10 +789,12 @@ pub(crate) fn split(p: &mut Project, ties: &mut Ties, left: u32, at: i64) -> Res
     let cut = at - clip.start;
     let mut right = Clip { start: at, len: clip.len - cut, transition: None, ..clip.clone() };
     p.skip(&mut right, cut);
+    right.motion.enter = None;
     let id = p.new_id();
     right.id = id;
     let clips = &mut p.tracks[t].clips;
     clips[c].len = cut;
+    clips[c].motion.leave = None;
     clips.insert(c + 1, right);
     ties.split(left, id);
     Ok(id)
@@ -764,6 +832,8 @@ fn update_composition(p: &mut Project, composition: Composition) {
             clip.len = (old.convert_frame(old_end, new) - clip.start).max(1);
             clip.source_in = old.convert_frame(clip.source_in, new);
             clip.run = old.convert_frame(clip.run, new);
+            clip.move_keys(|at| old.convert_frame(at, new));
+            clip.motion = clip.motion.at_rate(old, new);
             keep_inside(p, &mut clip);
             clip.transition = clip.transition.map(|t| {
                 let len = old.convert_frame(t.len, new);
@@ -1006,7 +1076,7 @@ mod tests {
         set(&mut p, t, TrackFlag::Locked, true);
         set(&mut p, words, TrackFlag::Locked, true);
         let before = p.clone();
-        let placement = Placement { x: 1, y: 2, scale: 300 };
+        let placement = Placement::default();
         for command in [
             InsertMedia { asset: a, track: Some(t), at: p.at(60), over: false },
             InsertText { style: style("x"), track: Some(words), at: p.at(200) },
@@ -1019,7 +1089,11 @@ mod tests {
             Nudge { clip: c, by: 1 },
             DeleteClip { clip: c },
             SetText { clip: title, style: style("no") },
-            SetPlacement { clip: c, placement },
+            SetPlacement { clip: c, placement, at: 0 },
+            SetKey { clip: c, at: 0, on: true },
+            SetMotion { clip: c, motion: Motion::default() },
+            SetCrop { clip: c, crop: Crop::default() },
+            SetMirror { clip: c, on: true },
             RemoveTrack { track: t },
             SetTransition { clip: c, transition: None },
             SetTransitions { track: t, transition: None },
@@ -1361,6 +1435,15 @@ mod tests {
         assert_eq!(p.validate(), Ok(()), "{p:#?}");
     }
 
+    fn some_motion(a: i64, b: i64) -> Motion {
+        use crate::pose::{Cycle, CycleKind, Move, MoveKind};
+        Motion {
+            enter: (a % 2 == 0).then_some(Move { kind: MoveKind::Rise, len: a }),
+            leave: (a % 3 == 0).then_some(Move { kind: MoveKind::Pop, len: b }),
+            cycle: (b % 2 == 0).then_some(Cycle { kind: CycleKind::Turn, len: b, from: a }),
+        }
+    }
+
     /// Any sequence of commands leaves tracks sorted, free of overlap and inside their source.
     #[test]
     fn invariants_hold() {
@@ -1393,7 +1476,7 @@ mod tests {
                 let asset = media[roll(media.len() as i64) as usize];
                 let transition = Transition { kind: TransitionKind::ALL[roll(32) as usize], len: roll(100) };
                 let transition = (roll(4) > 0).then_some(transition);
-                let command = match roll(26) {
+                let command = match roll(30) {
                     0 | 1 => InsertMedia { asset, track: None, at, over: roll(2) == 0 },
                     2 => InsertMedia { asset, track: Some(track), at, over: false },
                     3 => InsertText { style: style("t"), track: None, at },
@@ -1411,6 +1494,13 @@ mod tests {
                     22 => Duplicate { clip },
                     23 => SetMagnet { on: roll(3) > 0 },
                     24 => SetTrack { track, flag: TrackFlag::Locked, on: roll(4) == 0 },
+                    26 | 27 => SetKey { clip, at, on: roll(4) > 0 },
+                    28 => SetPlacement {
+                        clip,
+                        placement: Placement { x: roll(999) as i32, ..Placement::default() },
+                        at,
+                    },
+                    29 => SetMotion { clip, motion: some_motion(roll(100), roll(200)) },
                     25 if roll(9) == 0 => RemoveTrack { track },
                     _ => MoveTrack { track, to: roll(5) as usize },
                 };
