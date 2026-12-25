@@ -6,7 +6,7 @@ use jni::objects::{JObject, JString};
 use jni::sys::{jboolean, jfloatArray, jint, jlong, jstring, JNI_FALSE};
 use jni::JNIEnv;
 use salep_core::composition::{dimensions, Composition};
-use salep_core::edit::{resolve_move, resolve_trim, Edge, EditError};
+use salep_core::edit::{resolve_lift, resolve_move, resolve_trim, Edge, EditError};
 use salep_core::history::Editor;
 use salep_core::model::Project;
 use salep_core::output::{film_bytes, video_bitrate};
@@ -157,6 +157,21 @@ extern "system" fn Java_app_salep_editor_core_NativeCore_resolveMove(
     guard(env, NOWHERE, |_| {
         let editor = unsafe { editor(handle) };
         Ok(resolve_move(editor.project(), clip as u32, track as u32, at).unwrap_or(NOWHERE))
+    })
+}
+
+#[no_mangle]
+extern "system" fn Java_app_salep_editor_core_NativeCore_resolveLift(
+    env: JNIEnv,
+    _: JObject,
+    handle: jlong,
+    clip: jint,
+    to: jint,
+    at: jlong,
+) -> jlong {
+    guard(env, NOWHERE, |_| {
+        let editor = unsafe { editor(handle) };
+        Ok(resolve_lift(editor.project(), clip as u32, to.max(0) as usize, at).unwrap_or(NOWHERE))
     })
 }
 

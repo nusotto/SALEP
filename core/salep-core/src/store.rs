@@ -4,8 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{Content, Project};
 
-/// Version 2 brought speed, motion and the magnet. An older app would throw them away.
-const VERSION: u32 = 2;
+/// Version 2 brought speed, motion and the magnet, version 3 names of tracks. An older app would
+/// throw them away.
+const VERSION: u32 = 3;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum LoadError {
@@ -119,7 +120,17 @@ mod tests {
         assert_eq!([3, 4, 6].map(|c| p.span(c)), [(0, 60, 12), (60, 40, 100), (210, 90, 0)]);
         assert_eq!(p.duration_frames(), 300);
         // Nothing new is in use, so apart from its version the file stays the same.
-        assert_eq!(save(&p), OLD.replace("\"version\":1", "\"version\":2"));
+        assert_eq!(save(&p), OLD.replace("\"version\":1", "\"version\":3"));
+    }
+
+    #[test]
+    fn names_of_tracks_are_kept_and_files_of_version_2_do_without() {
+        let mut p = sample();
+        let text = save(&p);
+        assert_eq!(load(&text.replace("\"version\":3", "\"version\":2")).unwrap().tracks, p.tracks);
+        let track = p.tracks[1].id;
+        p.run(RenameTrack { track, name: "Logo".into() }).unwrap();
+        assert_eq!(load(&save(&p)).unwrap().tracks, p.tracks);
     }
 
     #[test]
@@ -213,7 +224,7 @@ mod tests {
     fn load_rejects_what_editing_could_not_have_made() {
         let text = save(&sample());
         assert!(matches!(load("{"), Err(LoadError::Damaged(_))));
-        assert_eq!(load(&text.replace("\"version\":2", "\"version\":3")), Err(LoadError::TooNew));
+        assert_eq!(load(&text.replace("\"version\":3", "\"version\":4")), Err(LoadError::TooNew));
 
         let mut p = sample();
         p.tracks[0].clips[0].start = -5;
