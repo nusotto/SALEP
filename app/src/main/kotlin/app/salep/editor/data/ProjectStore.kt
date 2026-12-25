@@ -3,6 +3,7 @@ package app.salep.editor.data
 import android.util.AtomicFile
 import app.salep.editor.core.FrameRate
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.util.UUID
 import kotlinx.serialization.Serializable
@@ -11,17 +12,29 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 
+/** One line of the project list. */
+sealed interface ProjectEntry {
+    val id: String
+}
+
 /** What a project list shows, read without opening the project. */
 data class ProjectSummary(
-    val id: String,
+    override val id: String,
     val name: String,
     val width: Int,
     val height: Int,
     val rate: FrameRate,
     val durationFrames: Long,
-)
+) : ProjectEntry
 
-/** Project files, one per project, replaced atomically so that a crash never leaves half of one. */
+/** A project whose file does not even tell its name. */
+data class DamagedProject(override val id: String) : ProjectEntry
+
+/**
+ * Project files, one per project, replaced atomically so that a crash never leaves half of one.
+ * Used from several threads, but one at a time: an [AtomicFile] that is read while it is being
+ * written throws the new version away.
+ */
 class ProjectStore(private val directory: File) {
     @Serializable
     private data class Header(val durationFrames: Long = 0, val project: Body) {
@@ -34,17 +47,25 @@ class ProjectStore(private val directory: File) {
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    /** Newest first. Files that cannot be read are left out, not deleted. */
-    fun list(): List<ProjectSummary> =
+    /** Newest first, with the damaged ones among them. */
+    fun list(): List<ProjectEntry> =
         directory.listFiles { f -> f.extension == EXTENSION }.orEmpty()
             .sortedByDescending { it.lastModified() }
-            .mapNotNull { file ->
-                runCatching {
-                    val (frames, project) = json.decodeFromString<Header>(AtomicFile(file).readFully().decodeToString())
-                    val canvas = project.composition
-                    ProjectSummary(file.nameWithoutExtension, project.name, canvas.width, canvas.height, canvas.rate, frames)
-                }.getOrNull()
-            }
+            .mapNotNull { entry(it.nameWithoutExtension) }
+
+    /** Null when the project has been deleted in the meantime. */
+    private fun entry(id: String): ProjectEntry? = try {
+        val (frames, project) = json.decodeFromString<Header>(read(id))
+        val canvas = project.composition
+        ProjectSummary(id, project.name, canvas.width, canvas.height, canvas.rate, frames)
+    } catch (_: FileNotFoundException) {
+        null
+    } catch (_: IOException) {
+        DamagedProject(id)
+    } catch (_: IllegalArgumentException) {
+        // Not JSON, or not of a project.
+        DamagedProject(id)
+    }
 
     /** Every project as it is saved. Throws when one cannot be read, rather than leaving it out. */
     fun readAll(): List<String> {
@@ -55,8 +76,10 @@ class ProjectStore(private val directory: File) {
 
     fun newId(): String = UUID.randomUUID().toString()
 
+    @Synchronized
     fun read(id: String): String = AtomicFile(file(id)).readFully().decodeToString()
 
+    @Synchronized
     fun write(id: String, text: String) {
         directory.mkdirs()
         val file = AtomicFile(file(id))
@@ -89,6 +112,7 @@ class ProjectStore(private val directory: File) {
         throw IOException("Not a project", e)
     }
 
+    @Synchronized
     fun delete(id: String) = AtomicFile(file(id)).delete()
 
     private fun file(id: String) = File(directory, "$id.$EXTENSION")

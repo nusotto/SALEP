@@ -10,6 +10,8 @@
     <string name="new_project">Yeni proje</string>
     <string name="project_name">Proje %1$d</string>
     <string name="project_details">%1$d × %2$d, %3$s fps, %4$s</string>
+    <string name="project_damaged">Okunamayan proje</string>
+    <string name="project_damaged_details">Dosyası bozuk. Sen silene kadar cihazda kalır.</string>
     <string name="delete_project">Sil: %1$s</string>
     <string name="delete_project_body">Proje bu cihazdan silinir. Videoların, görsellerin ve seslerin olduğu yerde kalır.</string>
     <string name="open_too_new">Bu proje SALEP\'in daha yeni bir sürümüyle yapılmış. Açmak için uygulamayı güncelle.</string>

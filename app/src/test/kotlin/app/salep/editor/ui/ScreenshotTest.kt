@@ -24,6 +24,7 @@ import app.salep.editor.core.Placement
 import app.salep.editor.core.TextStyle
 import app.salep.editor.core.Transition
 import app.salep.editor.core.TransitionKind
+import app.salep.editor.data.DamagedProject
 import app.salep.editor.data.ProjectSummary
 import app.salep.editor.freeSession
 import app.salep.editor.media.Fonts
@@ -116,6 +117,7 @@ class ScreenshotTest {
                 ProjectSummary("a", "Boğaz turu", 1920, 1080, FrameRate(30_000, 1001), 1800),
                 ProjectSummary("b", "Tarif: salep", 1080, 1920, FrameRate(30, 1), 1342),
                 ProjectSummary("c", "Kare deneme", 1080, 1080, FrameRate(24_000, 1001), 0),
+                DamagedProject("d"),
             ),
             {}, {}, { _, _ -> }, {}, {},
         )

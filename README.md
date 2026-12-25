@@ -19,10 +19,10 @@ Android 11 (API 30) ve üstünde çalışır, Android 16'yı (API 36) hedefler. 
 
 ## Derleme
 
-Gerekenler: JDK 21, Android SDK (platform 36, build-tools 36.0.0, NDK 28.2.13676358) ve Rust.
+Gerekenler: JDK 21, Android SDK (platform 36, build-tools 36.0.0, NDK 28.2.13676358) ve [rustup](https://rustup.rs). Rust'ın sürümünü ve Android hedeflerini `rust-toolchain.toml` belirler:
 
 ```bash
-rustup target add aarch64-linux-android x86_64-linux-android
+rustup toolchain install
 ```
 
 ```bash
