@@ -40,6 +40,9 @@ pub struct Track {
     pub kind: Kind,
     /// Counts tracks of the same kind, for labels such as "V2".
     pub number: u32,
+    /// What the person calls it; empty for one that only has its label.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub name: String,
     pub visible: bool,
     pub locked: bool,
     pub muted: bool,

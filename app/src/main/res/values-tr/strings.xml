@@ -111,7 +111,11 @@
     <string name="menu_locked">Kilitli</string>
     <string name="menu_muted">Sessiz</string>
     <string name="menu_subframe">Kare aralarına yerleştir</string>
+    <string name="menu_track_up">Yukarı taşı</string>
+    <string name="menu_track_down">Aşağı taşı</string>
     <string name="menu_delete_track">Kanalı sil</string>
+    <string name="track_deleted">%1$s kanalı klipleriyle silindi. Geri alabilirsin.</string>
+    <string name="main_locked">Ana kanal kilitli, yeni klip bir üst katmana eklendi.</string>
 
     <string name="text">Metin</string>
     <string name="text_size">Boyut</string>

@@ -27,6 +27,8 @@ pub const FAR_SAMPLE: i64 = 100 * MAX_SAMPLE;
 pub(crate) const STILL_SAMPLES: i64 = 3 * SAMPLE_RATE;
 /// The thickest line around letters, in thousandths of their height.
 const MAX_OUTLINE: u16 = 200;
+/// The longest name of a track, in characters.
+const MAX_NAME: usize = 40;
 /// A nudge on a sample-accurate track moves one millisecond.
 const NUDGE_SAMPLES: i64 = SAMPLE_RATE / 1000;
 
@@ -57,6 +59,11 @@ pub enum Command {
         flag: TrackFlag,
         on: bool,
     },
+    /// Blank for one that goes by its label again.
+    RenameTrack {
+        track: u32,
+        name: String,
+    },
     AddAsset {
         asset: Asset,
     },
@@ -76,6 +83,12 @@ pub enum Command {
     MoveClip {
         clip: u32,
         track: u32,
+        at: i64,
+    },
+    /// Moves a clip to a track of its own, which goes in at `to` among the others.
+    LiftClip {
+        clip: u32,
+        to: usize,
         at: i64,
     },
     TrimStart {
@@ -206,6 +219,7 @@ pub fn apply(p: &Project, command: Command) -> Result<(Project, Option<u32>)> {
     let result = change(&mut next, &mut ties, command)?;
     ties.pull(&mut next)?;
     drop_loose_transitions(p, &mut next, &ties);
+    drop_emptied_tracks(p, &mut next);
     Ok((next, result))
 }
 
@@ -247,6 +261,12 @@ fn change(p: &mut Project, ties: &mut Ties, command: Command) -> Result<Option<u
             }
             Ok(Some(track.id))
         }
+        RenameTrack { track, name } => {
+            let t = track_index(p, track)?;
+            let name: String = name.trim().chars().take(MAX_NAME).collect();
+            p.tracks[t].name = name.trim_end().into();
+            Ok(Some(track))
+        }
         AddAsset { asset } => {
             if asset.kind == Kind::Text || (asset.kind != Kind::Image && asset.duration_us <= 0) {
                 return Err(EditError::Invalid);
@@ -266,16 +286,17 @@ fn change(p: &mut Project, ties: &mut Ties, command: Command) -> Result<Option<u
         InsertText { style, track, at } => {
             insert(p, Kind::Text, Content::Text { style: checked(style)? }, track, at)
         }
-        MoveClip { clip, track, at } => {
-            match land_move(p, clip, track, at)? {
-                (t, Landing::At(start, len)) => relocate(p, clip, t, (start, len)),
-                (t, Landing::Between(i)) => {
-                    let (from, c) = open_clip(p, clip)?;
-                    let moving = p.tracks[from].clips.remove(c);
-                    p.tracks[t].clips.insert(i, moving);
-                }
-            }
-            Ok(Some(clip))
+        MoveClip { clip, track, at } => move_clip(p, clip, track, at),
+        LiftClip { clip, to, at } => {
+            let (from, c) = open_clip(p, clip)?;
+            let kind = p.clip_kind(&p.tracks[from].clips[c]).ok_or(EditError::NotFound)?;
+            let new = new_track(p, kind);
+            // The clip is to be seen and heard as before.
+            let Track { visible, muted, subframe, .. } = p.tracks[from];
+            let own = Track { visible, muted, subframe, ..new };
+            let track = own.id;
+            p.tracks.insert(to.min(p.tracks.len()), own);
+            move_clip(p, clip, track, at)
         }
         Nudge { clip, by } => {
             let (t, c) = open_clip(p, clip)?;
@@ -406,6 +427,26 @@ fn change(p: &mut Project, ties: &mut Ties, command: Command) -> Result<Option<u
     }
 }
 
+fn move_clip(p: &mut Project, clip: u32, track: u32, at: i64) -> Result<Option<u32>> {
+    match land_move(p, clip, track, at)? {
+        (t, Landing::At(start, len)) => relocate(p, clip, t, (start, len)),
+        (t, Landing::Between(i)) => {
+            let (from, c) = open_clip(p, clip)?;
+            let moving = p.tracks[from].clips.remove(c);
+            p.tracks[t].clips.insert(i, moving);
+        }
+    }
+    Ok(Some(clip))
+}
+
+/// A track goes with its last clip, unless it is the main one or somebody gave it a name. One that
+/// never had any is there to be filled.
+fn drop_emptied_tracks(old: &Project, p: &mut Project) {
+    let main = p.main;
+    let had_clips = |id| old.track(id).is_some_and(|t| !t.clips.is_empty());
+    p.tracks.retain(|t| !t.clips.is_empty() || Some(t.id) == main || !t.name.is_empty() || !had_clips(t.id));
+}
+
 /// A transition belongs to a cut between two clips, so it goes when they part.
 fn drop_loose_transitions(old: &Project, p: &mut Project, ties: &Ties) {
     // Whom the clips with a transition came after.
@@ -436,12 +477,20 @@ pub fn resolve_move(p: &Project, clip: u32, track: u32, at: i64) -> Result<i64> 
     match land_move(p, clip, track, at)? {
         (t, Landing::At(start, _)) if p.main_track() != Some(from) => Ok(p.to_sample(&p.tracks[t], start)),
         // The main track closes up, and that can move the others.
-        _ => {
-            let (next, _) = apply(p, Command::MoveClip { clip, track, at })?;
-            let (t, c) = next.find_clip(clip).ok_or(EditError::NotFound)?;
-            Ok(next.to_sample(&next.tracks[t], next.tracks[t].clips[c].start))
-        }
+        _ => start_after(p, clip, Command::MoveClip { clip, track, at }),
     }
+}
+
+/// Where `LiftClip` would put the clip, as a sample.
+pub fn resolve_lift(p: &Project, clip: u32, to: usize, at: i64) -> Result<i64> {
+    start_after(p, clip, Command::LiftClip { clip, to, at })
+}
+
+/// Where the clip would start after `command`, as a sample.
+fn start_after(p: &Project, clip: u32, command: Command) -> Result<i64> {
+    let (next, _) = apply(p, command)?;
+    let (t, c) = next.find_clip(clip).ok_or(EditError::NotFound)?;
+    Ok(next.to_sample(&next.tracks[t], next.tracks[t].clips[c].start))
 }
 
 /// Where trimming would put that edge of the clip, as a sample. The start of a clip on the main
@@ -534,34 +583,49 @@ fn open_main_track(p: &mut Project) -> Option<u32> {
     if let Some(t) = p.main_track() {
         return Some(&p.tracks[t]).filter(|t| !t.locked).map(|t| t.id);
     }
-    let id = add_track(p, Kind::Video);
-    let track = p.tracks.pop()?;
-    let lowest = p.tracks.iter().position(|t| t.kind != Kind::Audio).unwrap_or(p.tracks.len());
-    p.tracks.insert(lowest, track);
-    p.main = Some(id);
+    let track = new_track(p, Kind::Video);
+    p.main = Some(track.id);
+    p.tracks.insert(lowest_seen(p), track);
     p.main
 }
 
+/// Under everything that is seen.
+fn lowest_seen(p: &Project) -> usize {
+    p.tracks.iter().position(|t| t.kind != Kind::Audio).unwrap_or(p.tracks.len())
+}
+
+/// Adds a track where what goes on it can be seen: titles on top, and pictures over all others but
+/// under the titles that lie over those. Sound has no z-order and goes to the bottom.
 fn add_track(p: &mut Project, kind: Kind) -> u32 {
+    let track = new_track(p, kind);
+    let id = track.id;
+    let to = match kind {
+        Kind::Audio => 0,
+        Kind::Text => p.tracks.len(),
+        Kind::Video | Kind::Image => {
+            p.tracks.iter().rposition(|t| t.kind.is_picture()).map_or_else(|| lowest_seen(p), |t| t + 1)
+        }
+    };
+    p.tracks.insert(to, track);
+    id
+}
+
+/// A track that is not among the others yet.
+fn new_track(p: &mut Project, kind: Kind) -> Track {
     let id = p.new_id();
     let taken = |n: u32| p.tracks.iter().any(|t| t.kind == kind && t.number == n);
     let number = (1..).find(|&n| !taken(n)).unwrap_or(1);
-    let track = Track {
+    Track {
         id,
         kind,
         number,
+        name: String::new(),
         visible: true,
         locked: false,
         muted: false,
         subframe: false,
         clips: vec![],
-    };
-    if kind == Kind::Audio {
-        p.tracks.insert(0, track);
-    } else {
-        p.tracks.push(track);
     }
-    id
 }
 
 fn insert(p: &mut Project, kind: Kind, content: Content, track: Option<u32>, at: i64) -> Result<Option<u32>> {
@@ -595,12 +659,24 @@ fn fits(p: &Project, track: &Track, clip: &Clip, at: i64) -> bool {
     land(p, track, None, want, clip).is_ok_and(|(start, _)| start == from_grid(p, track, want))
 }
 
-/// The uppermost track of a kind with room at `at`, or else a new one.
+/// Whether pictures on the tracks above `t` lie over what `clip` would show there.
+fn covered(p: &Project, t: usize, clip: &Clip, at: i64) -> bool {
+    if p.tracks[t].kind == Kind::Audio {
+        return false;
+    }
+    let start = Grid::Frame.nearest(p.rate(), at);
+    let above = p.tracks[t + 1..].iter().filter(|t| t.kind.is_picture());
+    above.flat_map(|t| &t.clips).any(|c| c.start < start + clip.len && start < c.end())
+}
+
+/// The uppermost track of a kind with room at `at` and nothing over it there, or else a new one.
 pub(crate) fn free_track(p: &mut Project, kind: Kind, clip: &Clip, at: i64) -> Result<usize> {
-    let free = |track: &Track| {
-        track.kind == kind && !track.locked && Some(track.id) != p.main && fits(p, track, clip, at)
+    let free = |t: usize| {
+        let track = &p.tracks[t];
+        let open = track.kind == kind && !track.locked && Some(track.id) != p.main;
+        open && fits(p, track, clip, at) && !covered(p, t, clip, at)
     };
-    match p.tracks.iter().rposition(free) {
+    match (0..p.tracks.len()).rev().find(|&t| free(t)) {
         Some(t) => Ok(t),
         None => {
             let id = add_track(p, kind);
@@ -1115,6 +1191,7 @@ mod tests {
             Duplicate { clip: c },
             SetSound { clip: c, sound: Sound::default() },
             DetachSound { clip: c },
+            LiftClip { clip: c, to: 0, at: 0 },
         ] {
             assert_eq!(p.run(command.clone()), Err(EditError::Locked), "{command:?}");
             assert_eq!(p, before);
@@ -1140,7 +1217,7 @@ mod tests {
         }
         p.run(MoveClip { clip: c, track: image, at: p.at(3) }).unwrap();
         assert_eq!((p.track_of(c), p.clip(c).start), (image, 3));
-        assert!(p.track(video).unwrap().clips.is_empty());
+        assert!(p.track(video).is_none(), "a track goes with its last clip");
     }
 
     #[test]
@@ -1148,14 +1225,111 @@ mod tests {
         let mut p = project(fps(30));
         let (a, b, c) = (p.add_track(Kind::Video), p.add_track(Kind::Text), p.add_track(Kind::Image));
         let order = |p: &Project| p.tracks.iter().map(|t| t.id).collect::<Vec<_>>();
-        assert_eq!(order(&p), [a, b, c]);
+        assert_eq!(order(&p), [a, c, b], "pictures go under the titles");
         p.run(MoveTrack { track: a, to: 2 }).unwrap();
-        assert_eq!(order(&p), [b, c, a]);
+        assert_eq!(order(&p), [c, b, a]);
         p.run(MoveTrack { track: a, to: 99 }).unwrap();
-        assert_eq!(order(&p), [b, c, a]);
+        assert_eq!(order(&p), [c, b, a]);
         // Sound has no z-order, so a new audio track goes under the pictures.
         let music = p.add_track(Kind::Audio);
-        assert_eq!(order(&p), [music, b, c, a]);
+        assert_eq!(order(&p), [music, c, b, a]);
+    }
+
+    #[test]
+    fn a_new_layer_leaves_the_titles_in_sight() {
+        let mut p = project(fps(30));
+        let v = p.add_asset(Kind::Video, SEC);
+        let title = p.run(InsertText { style: style("a"), track: None, at: 0 }).unwrap().unwrap();
+        let mut add = |over| {
+            let clip = p.run(InsertMedia { asset: v, track: None, at: p.at(5), over }).unwrap().unwrap();
+            p.track_of(clip)
+        };
+        let (first, second) = (add(false), add(true));
+        let order: Vec<u32> = p.tracks.iter().map(|t| t.id).collect();
+        assert_eq!(order, [first, second, p.track_of(title)]);
+    }
+
+    #[test]
+    fn nothing_new_goes_on_a_track_that_is_covered_there() {
+        let mut p = project(fps(30));
+        let v = p.add_asset(Kind::Video, SEC);
+        let i = p.add_asset(Kind::Image, 0);
+        let title =
+            |p: &mut Project, f| p.run(InsertText { style: style("a"), track: None, at: p.at(f) }).unwrap();
+        let first = title(&mut p, 0).unwrap();
+        let words = p.track_of(first);
+        let layer =
+            p.run(InsertMedia { asset: v, track: None, at: p.at(100), over: false }).unwrap().unwrap();
+        let below = p.track_of(layer);
+        // Someone puts the picture over the words by hand.
+        p.run(MoveTrack { track: below, to: 9 }).unwrap();
+        let hidden = title(&mut p, 105).unwrap();
+        assert_ne!(p.track_of(hidden), words);
+        assert_eq!(p.tracks.last().unwrap().id, p.track_of(hidden));
+        // Where nothing lies over them, the words before are good enough.
+        p.run(DeleteClip { clip: hidden }).unwrap();
+        let free = title(&mut p, 130).unwrap();
+        assert_eq!(p.track_of(free), words);
+
+        // The same goes for pictures under pictures.
+        p.run(InsertMedia { asset: i, track: None, at: p.at(300), over: false }).unwrap();
+        let over = p.run(InsertMedia { asset: v, track: None, at: p.at(310), over: false }).unwrap().unwrap();
+        assert_ne!(p.track_of(over), below);
+        assert_eq!(p.clip(over).start, 310);
+    }
+
+    #[test]
+    fn a_track_goes_with_its_last_clip() {
+        let mut p = project(fps(30));
+        let v = p.add_asset(Kind::Video, SEC);
+        let (a, b, bare) = (p.add_track(Kind::Video), p.add_track(Kind::Video), p.add_track(Kind::Video));
+        let (first, second) = (p.put(v, a, 0), p.put(v, b, 0));
+        p.run(MoveClip { clip: second, track: a, at: p.at(30) }).unwrap();
+        assert!(p.track(b).is_none());
+        assert!(p.track(bare).is_some(), "it is there to be filled");
+        p.run(RenameTrack { track: a, name: "Logo".into() }).unwrap();
+        for clip in [first, second] {
+            p.run(DeleteClip { clip }).unwrap();
+        }
+        assert!(p.track(a).is_some(), "a name is worth keeping");
+        check(&p);
+    }
+
+    #[test]
+    fn a_track_can_have_a_name() {
+        let mut p = project(fps(30));
+        let t = p.add_track(Kind::Video);
+        set(&mut p, t, TrackFlag::Locked, true);
+        let mut name = |name: &str| {
+            p.run(RenameTrack { track: t, name: name.into() }).unwrap();
+            p.track(t).unwrap().name.clone()
+        };
+        assert_eq!(name("  Alt yazı "), "Alt yazı");
+        assert_eq!(name(&"ş".repeat(100)), "ş".repeat(40));
+        assert_eq!(name(" "), "");
+        assert_eq!(p.run(RenameTrack { track: 999, name: "x".into() }), Err(EditError::NotFound));
+    }
+
+    #[test]
+    fn a_clip_between_two_tracks_gets_one_of_its_own() {
+        let mut p = project(fps(30));
+        let (t, clips) = row(&mut p, 2);
+        let title = p.run(InsertText { style: style("a"), track: None, at: 0 }).unwrap().unwrap();
+        set(&mut p, t, TrackFlag::Muted, true);
+        let lift = LiftClip { clip: clips[1], to: 1, at: p.at(12) + 100 };
+        assert_eq!(resolve_lift(&p, clips[1], 1, p.at(12) + 100), Ok(p.at(12)));
+        p.run(lift).unwrap();
+        let own = p.track_of(clips[1]);
+        assert_eq!(p.tracks.iter().map(|t| t.id).collect::<Vec<_>>(), [t, own, p.track_of(title)]);
+        assert_eq!((p.clip(clips[1]).start, p.track(own).unwrap().kind), (12, Kind::Video));
+        assert!(p.track(own).unwrap().muted, "it stays as silent as it was");
+        // The only clip of a track takes its place along.
+        p.run(LiftClip { clip: clips[1], to: 99, at: 0 }).unwrap();
+        assert_eq!(p.tracks.iter().map(|t| t.id).collect::<Vec<_>>().len(), 3);
+        assert_eq!(p.tracks.last().unwrap().id, p.track_of(clips[1]));
+        set(&mut p, t, TrackFlag::Locked, true);
+        assert_eq!(p.run(LiftClip { clip: clips[0], to: 0, at: 0 }), Err(EditError::Locked));
+        check(&p);
     }
 
     #[test]
@@ -1491,7 +1665,7 @@ mod tests {
                 let asset = media[roll(media.len() as i64) as usize];
                 let transition = Transition { kind: TransitionKind::ALL[roll(32) as usize], len: roll(100) };
                 let transition = (roll(4) > 0).then_some(transition);
-                let command = match roll(33) {
+                let command = match roll(36) {
                     0 | 1 => InsertMedia { asset, track: None, at, over: roll(2) == 0 },
                     2 => InsertMedia { asset, track: Some(track), at, over: false },
                     3 => InsertText { style: style("t"), track: None, at },
@@ -1521,12 +1695,15 @@ mod tests {
                         SetSound { clip, sound }
                     }
                     32 => DetachSound { clip },
+                    33 | 34 => LiftClip { clip, to: roll(5) as usize, at },
+                    35 => RenameTrack { track, name: ["", "Logo"][roll(2) as usize].into() },
                     25 if roll(9) == 0 => RemoveTrack { track },
                     _ => MoveTrack { track, to: roll(5) as usize },
                 };
                 let before = p.clone();
                 let shown = match command {
                     MoveClip { clip, track, at } => Some(resolve_move(&p, clip, track, at)),
+                    LiftClip { clip, to, at } => Some(resolve_lift(&p, clip, to, at)),
                     _ => None,
                 };
                 match p.run(command.clone()) {

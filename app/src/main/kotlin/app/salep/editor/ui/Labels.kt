@@ -33,8 +33,12 @@ val Kind.label: Int
         Kind.Audio -> R.string.kind_audio
     }
 
+/** Its name, or something like "V2" for a track without one. */
 @Composable
-fun TrackView.label(): String = stringResource(
+fun TrackView.label(): String = name.ifEmpty { shortLabel() }
+
+@Composable
+private fun TrackView.shortLabel(): String = stringResource(
     when (kind) {
         Kind.Video -> R.string.track_video
         Kind.Image -> R.string.track_image

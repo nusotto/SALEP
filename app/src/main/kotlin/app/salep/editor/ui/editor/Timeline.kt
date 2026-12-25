@@ -15,6 +15,7 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,7 +30,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -89,7 +89,9 @@ import app.salep.editor.ui.label
 import app.salep.editor.ui.theme.Icons
 import app.salep.editor.ui.theme.Palette
 import app.salep.editor.ui.theme.Timecode
+import kotlin.math.abs
 import kotlin.math.floor
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 val TrackHeight = 56.dp
@@ -101,6 +103,15 @@ private val HandleWidth = 26.dp
 private val LaneMargin = 64.dp
 
 private val CutReach = 6.dp
+
+/** Between a clip and the edges of its track. */
+private val ClipInset = 5.dp
+
+/** How close to the line between two tracks a clip has to come to get one of its own there. */
+private val GapReach = 10.dp
+
+/** How far up or down a finger goes before it means that and not just a move in time. */
+private val RowSlop = 16.dp
 
 /** What a finger can hit. The button looks smaller. */
 private val CutButtonSize = 40.dp
@@ -140,7 +151,7 @@ fun Timeline(vm: EditorViewModel, view: ProjectView, modifier: Modifier = Modifi
                 Text(stringResource(R.string.timeline_empty), color = Palette.Dim, style = MaterialTheme.typography.bodyMedium)
             }
         } else {
-            Row(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            Row(Modifier.fillMaxSize().onSizeChanged { timeline.rowsHeight = it.height }.verticalScroll(timeline.rows)) {
                 Column(Modifier.width(HeaderWidth)) {
                     rows.forEachIndexed { row, track ->
                         key(track.id) { TrackHeader(vm, track, track.main && view.magnet, row, rows.size, Modifier.rowShift(timeline, row)) }
@@ -266,21 +277,24 @@ private fun Modifier.scrub(vm: EditorViewModel): Modifier {
     return scrollable(state, Orientation.Horizontal, flingBehavior = halt)
 }
 
-/** Holding a clip near the side of the screen keeps the timeline moving. */
+/** Holding a clip near a side of the timeline keeps that moving, and a track near its top or bottom. */
 @Composable
 private fun EdgeScroll(vm: EditorViewModel) {
     val timeline = vm.timeline
-    val dragging = timeline.clipDrag != null
+    val dragging = timeline.clipDrag != null || timeline.trackDrag != null
     val zone = with(LocalDensity.current) { 28.dp.toPx() }
+    /** How far [at] is into the zone at either end of [length]. */
+    fun past(at: Float, length: Int) = when {
+        at < zone -> at - zone
+        at > length - zone -> at - (length - zone)
+        else -> 0f
+    }
     LaunchedEffect(dragging) {
         while (dragging) {
             withFrameNanos { }
-            val x = timeline.fingerX
-            val step = when {
-                x < zone -> x - zone
-                x > timeline.width - zone -> x - (timeline.width - zone)
-                else -> 0f
-            }
+            val climb = timeline.fingerY?.let { past(it, timeline.rowsHeight) } ?: 0f
+            if (climb != 0f && timeline.rows.scrollBy(climb / 3) != 0f) timeline.dragAgain?.invoke()
+            val step = if (timeline.clipDrag != null) past(timeline.fingerX, timeline.width) else 0f
             if (step != 0f) {
                 val rate = vm.state.value.rate
                 val target = timeline.originSample + timeline.samples(step / 3)
@@ -399,7 +413,7 @@ private fun Clip(
     val left = { timeline.x(timeline.start(current)).coerceAtLeast(-margin) }
 
     Box(
-        Modifier.testTag("clip ${clip.id}").padding(horizontal = 0.5.dp, vertical = 5.dp)
+        Modifier.testTag("clip ${clip.id}").padding(horizontal = 0.5.dp, vertical = ClipInset)
             .graphicsLayer { alpha = if (timeline.clipDrag?.clip == clip.id) 0.3f else 1f }
             .clip(shape)
             .background(Palette.of(kind).copy(alpha = if (gone) 0.35f else 1f))
@@ -417,13 +431,21 @@ private fun Clip(
                 var grabY = 0f
                 var from = 0L
                 var origin = 0L
+                var scrolled = 0
                 fun move() {
-                    val hovered = currentRow + floor((grabY + dy) / TrackHeight.toPx()).toInt()
-                    val over = currentRows[hovered.coerceIn(currentRows.indices)]
-                    vm.drag(current, over.id, from + timeline.samples(dx) + timeline.originSample - origin)
+                    val rise = dy + timeline.rows.value - scrolled
+                    // Once it has gone up or down, coming back does not undo that.
+                    if (timeline.fingerY != null || abs(dy) >= RowSlop.toPx()) {
+                        timeline.fingerY = currentRow * TrackHeight.toPx() + grabY - scrolled + dy
+                    }
+                    val leaves = timeline.fingerY != null && abs(rise) >= RowSlop.toPx()
+                    val spot =
+                        if (leaves) spotAt(currentRows, currentRow, currentRow + (grabY + rise) / TrackHeight.toPx(), GapReach / TrackHeight)
+                        else Spot.On(currentRows[currentRow].id)
+                    vm.drag(current, spot, from + timeline.samples(dx) + timeline.originSample - origin)
                 }
                 fun finish(commit: Boolean) {
-                    timeline.dragAgain = null
+                    timeline.endDrag()
                     vm.drop(commit)
                 }
                 detectDragGesturesAfterLongPress(
@@ -432,9 +454,10 @@ private fun Clip(
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             dx = 0f
                             dy = 0f
-                            grabY = grab.y
+                            grabY = grab.y + ClipInset.toPx()
                             from = current.startSample
                             origin = timeline.originSample
+                            scrolled = timeline.rows.value
                             timeline.fingerX = left() + grab.x
                             timeline.dragAgain = ::move
                             move()
@@ -489,6 +512,19 @@ private fun Clip(
             TrimHandle(vm, clip, end = true, Modifier.align(Alignment.CenterEnd).testTag("trim end"))
         }
     }
+}
+
+/**
+ * Where a clip from row [own] goes when the finger is [at] so many rows from the top. The line between
+ * two rows is [reach] wide on either side, and what lies beyond the first or last row counts as well.
+ * A clip that is alone on its track gains nothing from a new one right beside it.
+ */
+internal fun spotAt(rows: List<TrackView>, own: Int, at: Float, reach: Float): Spot {
+    val line = at.roundToInt().coerceIn(0, rows.size)
+    val near = abs(at - line) <= reach || at < 0 || at > rows.size
+    if (!near) return Spot.On(rows[floor(at).toInt()].id)
+    val alone = rows[own].let { it.clips.size == 1 && !it.main }
+    return if (alone && (line == own || line == own + 1)) Spot.On(rows[own].id) else Spot.Between(line)
 }
 
 /** Marks the moments at which the clip is held to a place. [left] is where it is drawn from. */
@@ -551,16 +587,26 @@ private fun LandingGhost(timeline: TimelineState, view: ProjectView, rows: List<
     Box(
         Modifier.fillMaxWidth().height(TrackHeight * rows.size).clipToBounds().drawBehind {
             val drag = timeline.clipDrag ?: return@drawBehind
-            val row = rows.indexOfFirst { it.id == drag.track }
             val clip = view.clip(drag.clip) ?: return@drawBehind
-            val height = TrackHeight.toPx()
+            val row = TrackHeight.toPx()
+            // Between two tracks it is flat and lies on the line.
+            val height = if (drag.spot is Spot.On) row else row / 2
+            val y = when (val spot = drag.spot) {
+                is Spot.On -> rows.indexOfFirst { it.id == spot.track } * row
+                is Spot.Between -> {
+                    val line = spot.rows * row
+                    val thick = 3.dp.toPx()
+                    drawRect(Palette.Ink, Offset(0f, (line - thick / 2).coerceIn(0f, size.height - thick)), Size(size.width, thick))
+                    (line - height / 2).coerceIn(0f, size.height - height)
+                }
+            }
             val start = drag.landing ?: drag.at
             val low = -size.width.toLong()
             val high = 2 * size.width.toLong()
             val left = timeline.x(start).coerceIn(low, high).toFloat()
             val right = timeline.x(start + drag.length).coerceIn(low, high).toFloat()
-            val top = Offset(left, row * height + 5.dp.toPx())
-            val box = Size((right - left).coerceAtLeast(1f), height - 10.dp.toPx())
+            val top = Offset(left, y + ClipInset.toPx())
+            val box = Size((right - left).coerceAtLeast(1f), height - 2 * ClipInset.toPx())
             val corner = CornerRadius(4.dp.toPx())
             if (drag.landing != null) {
                 drawRoundRect(Palette.of(view.kindOf(clip)), top, box, corner, alpha = 0.85f)

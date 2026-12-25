@@ -24,6 +24,7 @@ internal object NativeCore {
     external fun undo(handle: Long): Boolean
     external fun redo(handle: Long): Boolean
     external fun resolveMove(handle: Long, clip: Int, track: Int, at: Long): Long
+    external fun resolveLift(handle: Long, clip: Int, to: Int, at: Long): Long
     external fun resolveTrim(handle: Long, clip: Int, end: Boolean, at: Long): Long
 
     /** A [Placement] as JSON, or null for a sound. */

@@ -4,7 +4,7 @@ use serde::Serialize;
 
 use crate::history::Editor;
 use crate::model::{Asset, Content, Crop, Kind, Placement, Project, Sound, TextStyle, Track};
-use crate::plan::segments;
+use crate::plan::{segments, sound_of};
 use crate::pose::Motion;
 use crate::time::{FrameRate, SAMPLE_RATE};
 use crate::transition::{max_len, TransitionKind};
@@ -33,12 +33,15 @@ struct TrackView<'a> {
     id: u32,
     kind: Kind,
     number: u32,
+    name: &'a str,
     visible: bool,
     locked: bool,
     muted: bool,
     subframe: bool,
     /// Holds its clips together while the magnet is on.
     main: bool,
+    /// Whether any of its clips can be heard while it is not muted.
+    has_sound: bool,
     /// Clips on this track currently move and trim by samples instead of frames.
     sample_accurate: bool,
     clips: Vec<ClipView<'a>>,
@@ -102,11 +105,13 @@ pub fn view(editor: &Editor) -> String {
         id: t.id,
         kind: t.kind,
         number: t.number,
+        name: &t.name,
         visible: t.visible,
         locked: t.locked,
         muted: t.muted,
         subframe: t.subframe,
         main: Some(t.id) == p.main,
+        has_sound: t.clips.iter().any(|c| sound_of(p, t, c).is_some()),
         sample_accurate: p.sample_accurate(t),
         clips: t
             .clips
@@ -314,6 +319,29 @@ mod tests {
         p.run(SetMagnet { on: true }).unwrap();
         assert_eq!(marks(&p), (true.into(), vec![true.into(), false.into()]));
         assert_eq!(p.main, Some(below));
+    }
+
+    #[test]
+    fn tracks_say_their_name_and_whether_they_can_be_heard() {
+        let mut p = project(fps(30));
+        let v = p.add_asset(Kind::Video, 1_000_000);
+        let i = p.add_asset(Kind::Image, 0);
+        // A video is heard on a track for pictures too.
+        let (stills, both) = (p.add_track(Kind::Image), p.add_track(Kind::Image));
+        p.put(i, stills, 0);
+        p.put(i, both, 0);
+        let clip = p.put(v, both, p.at(100));
+        p.run(RenameTrack { track: both, name: "Logo".into() }).unwrap();
+        let tracks = |p: &Project| {
+            let v: serde_json::Value = serde_json::from_str(&view(&Editor::new(p.clone()))).unwrap();
+            let tell = |t: &serde_json::Value| (t["name"].clone(), t["hasSound"].clone());
+            v["tracks"].as_array().unwrap().iter().map(tell).collect::<Vec<_>>()
+        };
+        assert_eq!(tracks(&p), [("".into(), false.into()), ("Logo".into(), true.into())]);
+        p.run(SetTrack { track: both, flag: crate::edit::TrackFlag::Muted, on: true }).unwrap();
+        assert_eq!(tracks(&p)[1].1, true, "muted or not");
+        p.run(SetSpeed { clip, speed: 500 }).unwrap();
+        assert_eq!(tracks(&p)[1].1, true);
     }
 
     #[test]

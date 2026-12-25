@@ -19,6 +19,7 @@ use super::video::{Image, VideoDecoder};
 use super::window::Window;
 use crate::compositor::{cut, uv_for, Compositor, Crop, DrawItem, Passing, Picture, EXTERNAL, WHOLE};
 use crate::egl::{Gpu, Screen};
+use crate::stale::stalest;
 use crate::{Error, Host, Pixels, Result};
 
 /// Phones promise about this many video decoders at once.
@@ -453,8 +454,10 @@ impl Scene {
             return i;
         }
         if self.stills.len() >= MAX_PICTURES {
-            let oldest = self.stills.iter().map(|s| s.used).min().filter(|used| *used < self.now);
-            self.drop_stills(|s| Some(s.used) == oldest);
+            if let Some(i) = stalest(self.stills.iter().map(|s| s.used), self.now) {
+                self.delete_still(&self.stills[i]);
+                self.stills.swap_remove(i);
+            }
         }
         let (host, canvas) = (self.host.clone(), p.composition.size());
         let texture = match &subject {
@@ -504,15 +507,17 @@ impl Scene {
         })
     }
 
+    fn delete_still(&self, still: &Still) {
+        if let Texture::Ready(texture, ..) = still.texture {
+            self.compositor.delete(texture);
+        }
+    }
+
     fn drop_stills(&mut self, unwanted: impl Fn(&Still) -> bool) {
-        let compositor = &self.compositor;
-        self.stills.retain(|s| {
-            let gone = unwanted(s);
-            if let (true, Texture::Ready(texture, ..)) = (gone, &s.texture) {
-                compositor.delete(*texture);
-            }
-            !gone
-        });
+        let (gone, kept) = std::mem::take(&mut self.stills).into_iter().partition(unwanted);
+        self.stills = kept;
+        let gone: Vec<Still> = gone;
+        gone.iter().for_each(|s| self.delete_still(s));
     }
 }
 

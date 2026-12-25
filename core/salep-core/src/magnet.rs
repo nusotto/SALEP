@@ -219,7 +219,7 @@ pub(crate) fn set(p: &mut Project, ties: &mut Ties, on: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use crate::composition::Composition;
-    use crate::edit::{resolve_move, resolve_trim, Command::*, Edge, EditError, TrackFlag};
+    use crate::edit::{resolve_lift, resolve_move, resolve_trim, Command::*, Edge, EditError, TrackFlag};
     use crate::model::{Kind, Project};
     use crate::testkit::*;
     use crate::transition::{Transition, TransitionKind};
@@ -368,9 +368,20 @@ mod tests {
         assert_eq!([clips[1], clips[2]].map(|c| start(&p, c)), [45, 30], "where it was dropped");
         p.run(MoveClip { clip: clips[1], track: p.main.unwrap(), at: p.at(5) }).unwrap();
         assert_eq!(main_track(&p), [clips[1], clips[0], clips[2]]);
-        assert!(p.track(above).unwrap().clips.is_empty());
+        assert!(p.track(above).is_none());
         // A step to the side means nothing where there are no gaps.
         assert_eq!(p.run(Nudge { clip: clips[1], by: 1 }), Err(EditError::Incompatible));
+    }
+
+    #[test]
+    fn a_clip_of_the_main_track_can_become_a_layer() {
+        let (mut p, clips) = film(3);
+        let t = title(&mut p, 65);
+        assert_eq!(resolve_lift(&p, clips[0], 1, p.at(20)), Ok(p.at(20)));
+        p.run(LiftClip { clip: clips[0], to: 1, at: p.at(20) }).unwrap();
+        assert_eq!(main_track(&p), clips[1..]);
+        assert_eq!([clips[0], clips[1], clips[2], t].map(|c| start(&p, c)), [20, 0, 30, 35]);
+        assert_eq!(p.tracks[1].id, p.track_of(clips[0]));
     }
 
     #[test]
@@ -576,7 +587,7 @@ mod tests {
         let clip = add(&mut p, v, 500);
         assert_eq!(main_track(&p), [clip]);
         let order: Vec<u32> = p.tracks.iter().map(|t| t.id).collect();
-        assert_eq!(order, [sound, clip, t, above].map(|c| p.track_of(c)));
+        assert_eq!(order, [sound, clip, above, t].map(|c| p.track_of(c)));
         assert_eq!([t, above].map(|c| start(&p, c)), [40, 45], "nothing was over an empty track");
     }
 

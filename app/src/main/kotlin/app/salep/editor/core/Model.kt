@@ -246,6 +246,10 @@ sealed interface Command {
     @Serializable @SerialName("setTrack")
     data class SetTrack(val track: Int, val flag: TrackFlag, val on: Boolean) : Command
 
+    /** Blank for a track that goes by its label again. */
+    @Serializable @SerialName("renameTrack")
+    data class RenameTrack(val track: Int, val name: String) : Command
+
     @Serializable @SerialName("addAsset")
     data class AddAsset(val asset: Asset) : Command
 
@@ -258,6 +262,10 @@ sealed interface Command {
 
     @Serializable @SerialName("moveClip")
     data class MoveClip(val clip: Int, val track: Int, val at: Long) : Command
+
+    /** Moves a clip to a track of its own, which goes in at [to] of the z-order. */
+    @Serializable @SerialName("liftClip")
+    data class LiftClip(val clip: Int, val to: Int, val at: Long) : Command
 
     @Serializable @SerialName("trimStart")
     data class TrimStart(val clip: Int, val at: Long) : Command
@@ -363,12 +371,16 @@ data class TrackView(
     val id: Int,
     val kind: Kind,
     val number: Int,
+    /** What the person calls it, or empty. */
+    val name: String,
     val visible: Boolean,
     val locked: Boolean,
     val muted: Boolean,
     val subframe: Boolean,
     /** Holds its clips together while the magnet is on. */
     val main: Boolean,
+    /** Whether any of its clips can be heard while it is not muted. */
+    val hasSound: Boolean,
     val sampleAccurate: Boolean,
     val clips: List<ClipView>,
 )

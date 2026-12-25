@@ -11,6 +11,7 @@ pub mod egl;
 pub mod loss;
 pub mod quality;
 pub mod ring;
+pub mod stale;
 pub mod state;
 mod things;
 mod transitions;

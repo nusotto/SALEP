@@ -113,7 +113,11 @@
     <string name="menu_locked">Locked</string>
     <string name="menu_muted">Muted</string>
     <string name="menu_subframe">Place between frames</string>
+    <string name="menu_track_up">Move up</string>
+    <string name="menu_track_down">Move down</string>
     <string name="menu_delete_track">Delete track</string>
+    <string name="track_deleted">%1$s is deleted, and its clips with it. You can undo that.</string>
+    <string name="main_locked">The main track is locked, so the new clip went on a layer above it.</string>
 
     <string name="text">Text</string>
     <string name="text_size">Size</string>
