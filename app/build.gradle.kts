@@ -120,10 +120,13 @@ abstract class CargoBuild @Inject constructor(private val exec: ExecOperations) 
     }
 }
 
-val rustSources = fileTree(rootDir.resolve("core")) {
-    include("**/*.rs", "**/Cargo.toml", "Cargo.lock")
-    exclude("target/**")
-}
+val rustSources = files(
+    rootDir.resolve("rust-toolchain.toml"),
+    fileTree(rootDir.resolve("core")) {
+        include("**/*.rs", "**/Cargo.toml", "Cargo.lock")
+        exclude("target/**")
+    },
+)
 
 val cargoBuild by tasks.registering(CargoBuild::class) {
     group = "build"
