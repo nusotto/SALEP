@@ -7,13 +7,14 @@ use std::sync::Arc;
 use ndk_sys as ndk;
 use salep_core::mix::Mixer;
 use salep_core::model::Project;
+use salep_core::output::{Target, AUDIO_BITRATE};
 use salep_core::time::SAMPLE_RATE;
 
 use super::scene::Scene;
 use super::sound::{Score, Sounds};
 use super::sys::{check, BufferInfo, Codec, Format, Output, CODEC_CONFIG, END_OF_STREAM};
 use super::window::Window;
-use crate::quality::{sound_packet_time, AUDIO_BITRATE};
+use crate::quality::sound_packet_time;
 use crate::{Error, Host, Result};
 
 const AAC_LC: i32 = 2;
@@ -24,6 +25,7 @@ pub struct Settings<'a> {
     /// `video/avc` or `video/hevc`.
     pub mime: &'a str,
     pub bitrate: u32,
+    pub target: Target,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -34,21 +36,21 @@ pub enum Outcome {
     Unreadable,
 }
 
-/// Renders the whole project into `file`. `progress` gets the number of finished frames and
-/// says whether to go on.
+/// Renders the whole project into `file`. `progress` gets the number of finished frames and that of
+/// all, and says whether to go on.
 pub fn export(
     host: Arc<dyn Host>,
     p: &Project,
     file: OwnedFd,
     settings: &Settings,
-    mut progress: impl FnMut(i64) -> bool,
+    mut progress: impl FnMut(i64, i64) -> bool,
 ) -> Result<Outcome> {
-    let rate = p.rate();
-    let frames = p.duration_frames();
+    let target = settings.target;
+    let (rate, frames) = (target.rate(), target.frames());
     if frames == 0 {
         return Err(Error::new("the project is empty"));
     }
-    let picture = Codec::encoder(&video_format(p, settings)?, Some(settings.codec))?;
+    let picture = Codec::encoder(&video_format(settings)?, Some(settings.codec))?;
     let window = input_window(&picture)?;
     picture.start()?;
     let score = Arc::new(Score::new(p));
@@ -58,19 +60,19 @@ pub fn export(
 
     let mut scene = Scene::new(host)?;
     let screen = scene.open(&window)?;
-    let end = rate.frame_to_sample(frames);
+    let end = target.sound_until(frames);
     let mut result = Ok(Outcome::Finished);
     for frame in 0..frames {
-        if !progress(frame) {
+        if !progress(frame, frames) {
             result = Ok(Outcome::Cancelled);
             break;
         }
-        scene.draw(p, frame, p.composition.size());
+        scene.draw(p, target.shown(frame), target.size());
         let step = scene.show(&screen, Some(rate.frame_to_ns(frame))).and_then(|()| {
-            scene.look_ahead(p, frame);
+            scene.look_ahead(p, target.shown(frame));
             picture.drain(&mut film, 0)?;
             match &mut sound {
-                Some(sound) => sound.fill(&mut film, rate.frame_to_sample(frame + 1), end),
+                Some(sound) => sound.fill(&mut film, target.sound_until(frame), end),
                 None => Ok(()),
             }
         });
@@ -91,19 +93,19 @@ pub fn export(
             sound.track.finish(&mut film)?;
         }
         film.close()?;
-        progress(frames);
+        progress(frames, frames);
     }
     result
 }
 
-fn video_format(p: &Project, settings: &Settings) -> Result<Format> {
+fn video_format(settings: &Settings) -> Result<Format> {
     const FROM_SURFACE: i32 = 0x7F00_0789;
     const BT709: i32 = 1;
     const LIMITED: i32 = 2;
     const SDR: i32 = 3;
     const VARIABLE: i32 = 1;
     let format = Format::new(settings.mime)?;
-    let (rate, (width, height)) = (p.rate(), p.composition.size());
+    let (rate, (width, height)) = (settings.target.rate(), settings.target.size());
     format.set(c"width", width as i32);
     format.set(c"height", height as i32);
     format.set(c"color-format", FROM_SURFACE);

@@ -1,5 +1,6 @@
 package app.salep.editor.core
 
+import app.salep.editor.freeSession
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -15,7 +16,7 @@ class EditorSessionTest {
     private val ntsc = FrameRate(30_000, 1001)
     private val style = TextStyle(text = "Şekerli salep ☕👋")
 
-    private fun session(rate: FrameRate = FrameRate(30, 1)) = EditorSession.create("Deneme", 1920, 1080, rate)
+    private fun session(rate: FrameRate = FrameRate(30, 1)) = freeSession("Deneme", 1920, 1080, rate)
 
     private fun video(us: Long = 2_000_000) =
         Asset(kind = Kind.Video, uri = "content://v", name = "v.mp4", durationUs = us, width = 1920, height = 1080, hasAudio = true)
@@ -68,11 +69,11 @@ class EditorSessionTest {
         s.apply(Command.DeleteClip(right))
         assertNull(s.state.value.clip(right))
         s.apply(Command.SetText(title, style.copy(bold = true, align = Align.End)))
-        s.apply(Command.SetPlacement(title, Placement(100, 200, 700)))
+        s.apply(Command.SetPlacement(title, Placement(100, 200, 700, 450, 800), 0))
         s.state.value.clip(title)!!.let {
             assertEquals("Şekerli salep ☕👋", it.style!!.text)
             assertTrue(it.style!!.bold)
-            assertEquals(Placement(100, 200, 700), it.placement)
+            assertEquals(Placement(100, 200, 700, 450, 800), it.placement)
         }
         s.apply(Command.MoveTrack(track, 2))
         assertEquals(track, s.state.value.tracks.last().id)
@@ -87,6 +88,101 @@ class EditorSessionTest {
             assertEquals(1080, it.width)
             assertEquals(ntsc, it.rate)
         }
+    }
+
+    @Test
+    fun `how a clip looks and moves crosses the bridge`() {
+        val s = session()
+        val clip = s.apply(Command.InsertMedia(s.apply(Command.AddAsset(video()))!!, null, 0))!!
+        val title = s.apply(Command.InsertText(style, null, 0))!!
+        fun view(id: Int = clip) = s.state.value.clip(id)!!
+        for (at in listOf(5L, 20L)) s.apply(Command.SetKey(clip, s.rate.frameToSample(at), true))
+        assertEquals(listOf(5 * 1600L, 20 * 1600L), view().keys)
+        s.apply(Command.SetKey(clip, s.rate.frameToSample(5), false))
+        assertEquals(listOf(20 * 1600L), view().keys)
+        s.apply(Command.SetCrop(clip, Crop(100, 200, 300, 400)))
+        assertEquals(Crop(100, 200, 300, 400), view().crop)
+        s.apply(Command.SetMirror(clip, true))
+        assertTrue(view().mirror)
+        for (kind in MoveKind.entries) {
+            val motion = Motion(enter = Move(kind, 10), leave = Move(kind, 12))
+            s.apply(Command.SetMotion(title, motion))
+            assertEquals(motion, view(title).motion)
+        }
+        for (kind in CycleKind.entries) {
+            s.apply(Command.SetMotion(clip, Motion(cycle = Cycle(kind, 30))))
+            assertEquals(Motion(cycle = Cycle(kind, 30)), view().motion)
+        }
+        s.apply(Command.SetMotion(clip, Motion()))
+        assertEquals(Motion(), view().motion)
+    }
+
+    @Test
+    fun `clip tools cross the bridge`() {
+        val s = session()
+        val clip = s.apply(Command.InsertMedia(s.apply(Command.AddAsset(video()))!!, null, 0))!!
+        s.apply(Command.SetSpeed(clip, 2000))
+        assertEquals(2000 to 30 * 1600L, s.state.value.clip(clip)!!.let { it.speed to it.endSample })
+        val sound = Sound(500, 4800, 9600)
+        s.apply(Command.SetSound(clip, sound))
+        assertEquals(sound, s.state.value.clip(clip)!!.sound)
+        val detached = s.apply(Command.DetachSound(clip))!!
+        assertEquals(Sound(volume = 0), s.state.value.clip(clip)!!.sound)
+        assertEquals(sound, s.state.value.clip(detached)!!.sound)
+        assertEquals(Kind.Audio, s.state.value.trackOf(detached)!!.kind)
+        s.apply(Command.DeleteClip(detached))
+        val still = s.apply(Command.Freeze(clip, s.rate.frameToSample(10)))!!
+        assertEquals(0, s.state.value.clip(still)!!.speed)
+        val copy = s.apply(Command.Duplicate(clip))!!
+        assertEquals(10 * 1600L, s.state.value.clip(copy)!!.startSample)
+    }
+
+    @Test
+    fun `where a clip lies crosses the bridge`() {
+        val s = session()
+        val clip = s.apply(Command.InsertMedia(s.apply(Command.AddAsset(video()))!!, null, 0))!!
+        assertEquals(CanvasBox(0f, 0f, 1920f, 1080f, 0f), s.outline(clip, 0))
+        s.apply(Command.SetKey(clip, 0, true))
+        s.apply(Command.SetPlacement(clip, Placement(x = 750, scale = 500, rotation = 900), s.rate.frameToSample(20)))
+        val half = s.rate.frameToSample(10)
+        assertEquals(Placement(x = 625, scale = 750, rotation = 450), s.placementAt(clip, half))
+        assertEquals(CanvasBox(1200f - 720f, 540f - 405f, 1440f, 810f, 45f), s.outline(clip, half))
+
+        // Only the one who draws a text knows how large it is.
+        val title = s.apply(Command.InsertText(style, null, 0))!!
+        assertEquals(CanvasBox(960f - 100f, 540f - 30f, 200f, 60f, 0f), s.outline(title, 0, textWidth = 200, textHeight = 60))
+
+        val sound = s.apply(Command.DetachSound(clip))!!
+        assertNull(s.outline(sound, 0))
+        assertNull(s.placementAt(sound, 0))
+        assertNull("there is no such clip", s.placementAt(999, 0))
+    }
+
+    @Test
+    fun `the view tells where a clip begins in its file`() {
+        val s = session()
+        val clip = s.apply(Command.InsertMedia(s.apply(Command.AddAsset(video()))!!, null, 0))!!
+        val right = s.apply(Command.Split(clip, s.rate.frameToSample(15)))!!
+        assertEquals(0L to 500_000L, s.state.value.clip(clip)!!.sourceUs to s.state.value.clip(right)!!.sourceUs)
+    }
+
+    @Test
+    fun `the main track holds together`() {
+        val s = EditorSession.create("Deneme", 1920, 1080, FrameRate(30, 1))
+        val asset = s.apply(Command.AddAsset(video()))!!
+        val (first, second) = List(2) { s.apply(Command.InsertMedia(asset, null, it * 999_999L))!! }
+        val main = s.state.value.trackOf(first)!!
+        assertTrue(s.state.value.magnet && main.main)
+        assertEquals(60 * 1600L, s.state.value.clip(second)!!.startSample)
+        val above = s.apply(Command.InsertMedia(asset, null, 0, over = true))!!
+        assertFalse(s.state.value.trackOf(above)!!.main)
+        // An edge can go to the left of the start, but nothing is possible for a clip that is not there.
+        s.apply(Command.TrimStart(first, 1600L * 10))
+        assertEquals(-1600L * 4, s.resolveTrim(first, false, -1600L * 4))
+        assertNull(s.resolveTrim(999, false, 0))
+        assertEquals(0L, s.resolveMove(second, main.id, 0))
+        s.apply(Command.SetMagnet(false))
+        assertTrue(s.state.value.tracks.none { it.main })
     }
 
     @Test

@@ -4,15 +4,16 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::sync::Arc;
 
 use jni::objects::{GlobalRef, JObject, JString, JValue};
-use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jbyteArray, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::{JNIEnv, JavaVM};
 use salep_core::model::TextStyle;
+use salep_core::output::Target;
 use salep_core::store;
 use salep_core::time::FrameRate;
 use salep_media::export::{export, Outcome, Settings};
 use salep_media::preview::Preview;
 use salep_media::probe::probe;
-use salep_media::quality::video_bitrate;
+use salep_media::sound::loudness;
 use salep_media::window::Window;
 use salep_media::{Host, Lettering, Pixels};
 use serde_json::json;
@@ -55,17 +56,24 @@ impl Host for JavaHost {
         })
     }
 
-    fn text(&self, style: &TextStyle, canvas: (u32, u32), scale: u32) -> Option<Lettering> {
+    fn text(
+        &self,
+        style: &TextStyle,
+        canvas: (u32, u32),
+        scale: u32,
+        letters: Option<u32>,
+    ) -> Option<Lettering> {
         let style = serde_json::to_string(style).ok()?;
         self.call(|env| {
             let style = env.new_string(style)?;
-            let numbers = [canvas.0, canvas.1, scale].map(|n| JValue::Int(n as jint));
+            let letters = letters.map_or(-1, |n| n as jint);
+            let numbers = [canvas.0 as jint, canvas.1 as jint, scale as jint, letters].map(JValue::Int);
             let drawn = env
                 .call_method(
                     &self.object,
                     "rasterizeText",
-                    "(Ljava/lang/String;III)Lapp/salep/editor/media/DrawnText;",
-                    &[(&style).into(), numbers[0], numbers[1], numbers[2]],
+                    "(Ljava/lang/String;IIII)Lapp/salep/editor/media/DrawnText;",
+                    &[(&style).into(), numbers[0], numbers[1], numbers[2], numbers[3]],
                 )?
                 .l()?;
             if drawn.is_null() {
@@ -236,20 +244,20 @@ extern "system" fn Java_app_salep_editor_media_NativeMedia_probe(
     })
 }
 
+/// Takes over `fd`. One byte for every step of a hundredth of a second.
 #[no_mangle]
-extern "system" fn Java_app_salep_editor_media_NativeMedia_videoBitrate(
+extern "system" fn Java_app_salep_editor_media_NativeMedia_loudness(
     env: JNIEnv,
     _: JObject,
-    width: jint,
-    height: jint,
-    num: jint,
-    den: jint,
-) -> jint {
-    guard(env, 0, |_| {
-        let positive = |v: jint| v.max(0) as u32;
-        let rate = FrameRate::new(positive(num), positive(den))
-            .ok_or_else(|| Thrown::new("java/lang/IllegalArgumentException", "invalid frame rate"))?;
-        Ok(video_bitrate((positive(width), positive(height)), rate) as jint)
+    fd: jint,
+    from: jlong,
+    steps: jint,
+) -> jbyteArray {
+    guard(env, std::ptr::null_mut(), |env| {
+        let file = owned(fd).ok_or_else(|| Thrown::new(FAILED, "no file"))?;
+        let steps = steps.clamp(0, 60_000) as usize;
+        let loud = loudness(file, from.max(0), steps).map_err(|e| Thrown::new(FAILED, e.to_string()))?;
+        Ok(env.byte_array_from_slice(&loud)?.into_raw())
     })
 }
 
@@ -263,6 +271,10 @@ extern "system" fn Java_app_salep_editor_media_NativeMedia_export(
     fd: jint,
     codec: JString,
     mime: JString,
+    width: jint,
+    height: jint,
+    num: jint,
+    den: jint,
     bitrate: jint,
     listener: JObject,
 ) -> jboolean {
@@ -271,10 +283,14 @@ extern "system" fn Java_app_salep_editor_media_NativeMedia_export(
         let project =
             store::load(&text(env, &project)?).map_err(|_| Thrown::new(FAILED, "unreadable project"))?;
         let (codec, mime) = (text(env, &codec)?, text(env, &mime)?);
-        let settings = Settings { codec: &codec, mime: &mime, bitrate: bitrate.max(1) as u32 };
+        let positive = |v: jint| v.max(0) as u32;
+        let target = FrameRate::new(positive(num), positive(den))
+            .and_then(|rate| Target::new(&project, positive(width), positive(height), rate).ok())
+            .ok_or_else(|| Thrown::new(FAILED, "no film of this kind"))?;
+        let settings = Settings { codec: &codec, mime: &mime, bitrate: bitrate.max(1) as u32, target };
         let host = JavaHost::wrap(env, &host)?;
-        let outcome = export(host, &project, file, &settings, |frame| {
-            env.call_method(&listener, "onProgress", "(J)Z", &[JValue::Long(frame)])
+        let outcome = export(host, &project, file, &settings, |done, all| {
+            env.call_method(&listener, "onProgress", "(JJ)Z", &[JValue::Long(done), JValue::Long(all)])
                 .and_then(|go_on| go_on.z())
                 .unwrap_or(false)
         });

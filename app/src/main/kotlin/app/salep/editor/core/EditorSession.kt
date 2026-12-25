@@ -33,11 +33,27 @@ class EditorSession private constructor(internal val handle: Long) : AutoCloseab
 
     /** Where the clip would start if it were dropped at sample [at], or null if it may not be. */
     fun resolveMove(clip: Int, track: Int, at: Long): Long? =
-        NativeCore.resolveMove(handle, clip, track, at).takeIf { it >= 0 }
+        NativeCore.resolveMove(handle, clip, track, at).takeIf { it != Long.MIN_VALUE }
 
-    /** Where that edge would end up if it were trimmed to sample [at]. */
+    /**
+     * Where that edge would end up if it were trimmed to sample [at]. On the main track a start
+     * can lie before the start of the film, until the clips close up.
+     */
     fun resolveTrim(clip: Int, end: Boolean, at: Long): Long? =
-        NativeCore.resolveTrim(handle, clip, end, at).takeIf { it >= 0 }
+        NativeCore.resolveTrim(handle, clip, end, at).takeIf { it != Long.MIN_VALUE }
+
+    /** Where the person put the clip for sample [at], or null for a sound. */
+    fun placementAt(clip: Int, at: Long): Placement? =
+        NativeCore.placementAt(handle, clip, at)?.let { CoreJson.decodeFromString(it) }
+
+    /**
+     * What the clip covers of the canvas there, whatever its motion makes of that. For a text it
+     * takes how large it is on the canvas. Null for a sound.
+     */
+    fun outline(clip: Int, at: Long, textWidth: Int = 0, textHeight: Int = 0): CanvasBox? =
+        NativeCore.outline(handle, clip, at, textWidth, textHeight)?.let { (left, top, width, height, turn) ->
+            CanvasBox(left, top, width, height, turn)
+        }
 
     fun save(): String = NativeCore.save(handle)
 

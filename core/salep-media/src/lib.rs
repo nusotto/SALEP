@@ -21,7 +21,7 @@ mod stage;
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_os = "android")]
-pub use android::{export, preview, probe, window};
+pub use android::{export, preview, probe, sound, window};
 
 /// Something the device could not do. The text is for the log, not for the person.
 #[derive(Debug)]
@@ -62,6 +62,13 @@ pub trait Host: Send + Sync {
     /// Opens a file the user picked. Every call has its own read position.
     fn open(&self, uri: &str) -> Option<OwnedFd>;
 
-    /// Draws text for a canvas of this size, `scale` times finer if a texture can hold that.
-    fn text(&self, style: &TextStyle, canvas: (u32, u32), scale: u32) -> Option<Lettering>;
+    /// Draws text for a canvas of this size, `scale` times finer if a texture can hold that. Only
+    /// the first `letters` characters are to be seen, in the places they have in the whole text.
+    fn text(
+        &self,
+        style: &TextStyle,
+        canvas: (u32, u32),
+        scale: u32,
+        letters: Option<u32>,
+    ) -> Option<Lettering>;
 }

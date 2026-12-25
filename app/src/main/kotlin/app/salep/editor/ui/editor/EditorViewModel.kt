@@ -1,5 +1,6 @@
 package app.salep.editor.ui.editor
 
+import android.graphics.Bitmap
 import android.net.Uri
 import android.view.Surface
 import androidx.annotation.StringRes
@@ -9,26 +10,40 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.salep.editor.R
+import app.salep.editor.core.Asset
+import app.salep.editor.core.CanvasBox
 import app.salep.editor.core.ClipView
 import app.salep.editor.core.Command
+import app.salep.editor.core.Composition
+import app.salep.editor.core.Crop
+import app.salep.editor.core.Cycle
+import app.salep.editor.core.CycleKind
 import app.salep.editor.core.EditException
 import app.salep.editor.core.EditorSession
-import app.salep.editor.core.Kind
+import app.salep.editor.core.Motion
+import app.salep.editor.core.Move
+import app.salep.editor.core.MoveKind
 import app.salep.editor.core.Placement
 import app.salep.editor.core.ProjectView
 import app.salep.editor.core.SAMPLE_RATE
+import app.salep.editor.core.Sound
 import app.salep.editor.core.TextStyle
 import app.salep.editor.core.TrackFlag
 import app.salep.editor.core.Transition
 import app.salep.editor.core.TransitionKind
 import app.salep.editor.media.MediaLibrary
 import app.salep.editor.media.PreviewEngine
+import app.salep.editor.media.measureText
 import java.io.IOException
 import kotlin.math.abs
-import kotlin.math.roundToInt
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.sin
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
@@ -48,6 +63,13 @@ class EditorViewModel(
     val state: StateFlow<ProjectView> = session.state
     val timeline = TimelineState()
 
+    /** While an export needs the decoders. */
+    private var resting by mutableStateOf(false)
+    internal val art = ClipArt(library, viewModelScope) { playing || resting }
+
+    /** What kind of film to make of it. */
+    var film by mutableStateOf(FilmChoice())
+
     /** The current frame. Changes only through [seek] and while playing. */
     var playhead by mutableLongStateOf(0L)
         private set
@@ -58,7 +80,8 @@ class EditorViewModel(
         private set
     var selected by mutableIntStateOf(NONE)
         private set
-    var editingText by mutableStateOf(false)
+    /** What to set for the selected clip, in place of the timeline. */
+    var panel by mutableStateOf<Panel?>(null)
         private set
     /** Counts how often undo or redo brought back another state, which text fields then show. */
     var restored by mutableIntStateOf(0)
@@ -75,7 +98,7 @@ class EditorViewModel(
     private var saveJob: Job? = null
     private var unsaved = false
 
-    /** Whether the next change continues the gesture or text edit in progress. */
+    /** Whether the next change continues the gesture or edit in progress. */
     private var merging = false
 
     /** Where playing ends early, when it is only for a look at a transition. */
@@ -107,10 +130,13 @@ class EditorViewModel(
      */
     fun goTo(x: Float): Boolean {
         val sample = timeline.sampleAt(x)
-        val cut = timeline.cutNear(sample, view)
+        val cut = cutNear(sample)
         timeline.glide { seek(if (cut != null) view.rate.sampleToFrame(cut) else view.rate.frameUnder(sample)) }
         return cut != null
     }
+
+    /** A cut, or a key of the selected clip, that is close enough to [sample] to hold on to. */
+    fun cutNear(sample: Long): Long? = timeline.cutNear(sample, view, selectedClip?.keys.orEmpty())
 
     fun togglePlay() {
         if (playing) {
@@ -152,7 +178,10 @@ class EditorViewModel(
 
     fun setSurface(surface: Surface?, width: Int, height: Int) = engine.setSurface(surface, width, height)
 
-    fun rest(on: Boolean) = engine.rest(on)
+    fun rest(on: Boolean) {
+        resting = on
+        engine.rest(on)
+    }
 
     /** Leaving the screen: stop, and write what is not written yet. Returns whether that worked. */
     fun pauseAndSave(): Boolean {
@@ -169,7 +198,26 @@ class EditorViewModel(
 
     fun select(clip: Int) {
         selected = clip
-        if (clip == NONE) editingText = false
+        if (panel?.fits(view, selectedClip) == false) closePanel()
+    }
+
+    /** Opens [panel] for the selected clip. */
+    fun open(panel: Panel) {
+        if (view.trackOf(selected)?.locked == true) {
+            notice = Notice(R.string.error_locked)
+            return
+        }
+        this.panel = panel
+        settle()
+    }
+
+    fun closePanel() {
+        panel = null
+    }
+
+    /** The finger is gone: the next change is a step of its own. */
+    fun settle() {
+        merging = false
     }
 
     fun dismissNotice() {
@@ -205,7 +253,25 @@ class EditorViewModel(
         changed()
     }
 
-    fun toggleQuantize() = run(Command.SetQuantize(!view.quantize))
+    /** Like [run], but joins what came before it until things [settle]. */
+    private fun merge(command: Command) {
+        if (run(command, merging) != null) merging = true
+    }
+
+    fun toggleQuantize() {
+        run(Command.SetQuantize(!view.quantize))
+        notice = Notice(if (view.quantize) R.string.quantize_on else R.string.quantize_off)
+    }
+
+    fun toggleMagnet() {
+        run(Command.SetMagnet(!view.magnet))
+        notice = Notice(if (view.magnet) R.string.magnet_on else R.string.magnet_off)
+    }
+
+    /** Gives the canvas another size. What lies on it is fitted anew. */
+    fun setCanvas(width: Int, height: Int) {
+        if (width != view.width || height != view.height) run(Command.UpdateComposition(Composition(width, height, view.rate)))
+    }
 
     fun setTrack(track: Int, flag: TrackFlag, on: Boolean) = run(Command.SetTrack(track, flag, on))
 
@@ -219,32 +285,120 @@ class EditorViewModel(
         run(Command.DeleteClip(selected))
     }
 
+    fun duplicate() {
+        run(Command.Duplicate(selected))?.let(::select)
+    }
+
+    /** Holds the picture at the playhead for a while. */
+    fun freeze() {
+        run(Command.Freeze(selected, timeline.originSample))?.let(::select)
+    }
+
+    fun detachSound() {
+        run(Command.DetachSound(selected))?.let(::select)
+    }
+
+    fun setSpeed(speed: Int) = run(Command.SetSpeed(selected, speed))
+
+    fun setSound(sound: Sound) = merge(Command.SetSound(selected, sound))
+
     fun addText(text: String) {
         val clip = run(Command.InsertText(TextStyle(text), null, timeline.originSample)) ?: return
         select(clip)
-        editingText = true
+        open(Panel.Text)
+        // What is typed now belongs to the new text.
         merging = true
     }
 
-    fun editText() {
-        editingText = true
-        merging = false
-    }
-
-    fun closeText() {
-        editingText = false
+    /** Puts a sticker on the picture at the playhead. */
+    fun addSticker(sticker: String) {
+        run(Command.InsertText(TextStyle(sticker, size = STICKER_SIZE), null, timeline.originSample))?.let(::select)
     }
 
     /** Blank text is not sent: the clip keeps its last words until there are new ones. */
     fun setText(style: TextStyle) {
-        if (style.text.isNotBlank() && run(Command.SetText(selected, style), merging) != null) merging = true
+        if (style.text.isNotBlank()) merge(Command.SetText(selected, style))
     }
 
     fun changeLength(frames: Long) {
         val clip = selectedClip ?: return
         val rate = view.rate
         val end = rate.frameToSample(rate.sampleToFrame(clip.endSample) + frames)
-        if (run(Command.TrimEnd(clip.id, end), merging) != null) merging = true
+        merge(Command.TrimEnd(clip.id, end))
+    }
+
+    // --- Coming, going and moving about ---
+
+    private fun setMotion(edit: Motion.() -> Motion) {
+        val clip = selectedClip ?: return
+        val motion = clip.motion.edit()
+        if (motion != clip.motion) run(Command.SetMotion(clip.id, motion))
+    }
+
+    /** Lets the clip come or go in some way, or not at all, and shows what that looks like. */
+    fun setMove(part: Part, kind: MoveKind?) {
+        setMotion {
+            val now = if (part == Part.Enter) enter else leave
+            val chosen = now?.takeIf { it.len != usualLength(it.kind) }?.len
+            val next = if (kind == now?.kind) now else kind?.let { Move(it, chosen ?: usualLength(it)) }
+            if (part == Part.Enter) copy(enter = next) else copy(leave = next)
+        }
+        playMotion(part)
+    }
+
+    fun setCycle(kind: CycleKind?) {
+        setMotion { if (kind == cycle?.kind) this else copy(cycle = kind?.let { Cycle(it, usualLength(it)) }) }
+        playMotion(Part.Cycle)
+    }
+
+    private fun usualLength(kind: MoveKind): Long {
+        val letters = selectedClip?.style?.text?.length ?: 0
+        val samples = if (kind == MoveKind.Type) (letters * SAMPLE_RATE / 15).coerceIn(SAMPLE_RATE / 2, 3 * SAMPLE_RATE) else SAMPLE_RATE / 2
+        return view.rate.sampleToFrame(samples)
+    }
+
+    private fun usualLength(kind: CycleKind) = view.rate.sampleToFrame(
+        when (kind) {
+            CycleKind.Shake -> SAMPLE_RATE / 2
+            CycleKind.Pulse, CycleKind.Swing, CycleKind.Blink -> SAMPLE_RATE
+            CycleKind.Float -> 2 * SAMPLE_RATE
+            CycleKind.Turn -> 4 * SAMPLE_RATE
+        },
+    )
+
+    /** Changes how many frames it takes, all in one step until [finishMotion]. */
+    fun stretchMotion(part: Part, len: Long) {
+        val clip = selectedClip ?: return
+        val now = clip.motion
+        if (now.len(part) == null || now.len(part) == len) return
+        val next = when (part) {
+            Part.Enter -> now.copy(enter = now.enter?.copy(len = len))
+            Part.Leave -> now.copy(leave = now.leave?.copy(len = len))
+            Part.Cycle -> now.copy(cycle = now.cycle?.copy(len = len))
+        }
+        merge(Command.SetMotion(clip.id, next))
+    }
+
+    fun finishMotion(part: Part) {
+        settle()
+        playMotion(part)
+    }
+
+    /** Plays the part of the clip in which something moves, and stops while the clip is still there. */
+    private fun playMotion(part: Part) {
+        val clip = selectedClip ?: return
+        val len = clip.motion.len(part) ?: return
+        val rate = view.rate
+        val (start, end) = rate.sampleToFrame(clip.startSample) to rate.sampleToFrame(clip.endSample)
+        val around = rate.sampleToFrame(SAMPLE_RATE / 2)
+        val (from, to) = when (part) {
+            Part.Enter -> start to start + len + around
+            Part.Leave -> end - len - around to end
+            Part.Cycle -> (if (playhead >= start && playhead + len < end) playhead else start).let { it to it + maxOf(len, 2 * around) }
+        }
+        seek(from.coerceAtLeast(start))
+        play()
+        stopAt = to.coerceAtMost(end - 1)
     }
 
     // --- Transitions ---
@@ -259,7 +413,7 @@ class EditorViewModel(
         select(NONE)
         seek(view.rate.sampleToFrame(at.startSample))
         editedCut = clip
-        merging = false
+        settle()
     }
 
     /** Opens the transitions for the end of the selected clip that is nearer to the playhead. */
@@ -288,11 +442,11 @@ class EditorViewModel(
     /** Changes how many frames the transition lasts, all in one step until [finishStretching]. */
     fun stretchTransition(len: Long) {
         val now = view.clip(editedCut)?.cut?.transition ?: return
-        if (len != now.len && run(Command.SetTransition(editedCut, Transition(now.kind, len)), merging) != null) merging = true
+        if (len != now.len) merge(Command.SetTransition(editedCut, Transition(now.kind, len)))
     }
 
     fun finishStretching() {
-        merging = false
+        settle()
         playTransition()
     }
 
@@ -314,8 +468,8 @@ class EditorViewModel(
         stopAt = rate.sampleToFrame(transition.endSample) + around
     }
 
-    /** Adds files one after another from the playhead on. */
-    fun addMedia(uris: List<Uri>) {
+    /** Adds files one after another from the playhead on, with [over] on a layer of their own. */
+    fun addMedia(uris: List<Uri>, over: Boolean = false) {
         viewModelScope.launch {
             var at = timeline.originSample
             for (uri in uris) {
@@ -325,7 +479,7 @@ class EditorViewModel(
                     continue
                 }
                 val id = run(Command.AddAsset(asset)) ?: continue
-                val clip = run(Command.InsertMedia(id, null, at), merge = true) ?: continue
+                val clip = run(Command.InsertMedia(id, null, at, over), merge = true) ?: continue
                 select(clip)
                 at = view.clip(clip)?.endSample ?: at
                 if (library.isFull()) notice = Notice(R.string.files_full)
@@ -387,41 +541,117 @@ class EditorViewModel(
 
     // --- Placing on the canvas ---
 
-    private var gestureFrom: Placement? = null
-    private var gestureX = 0f
-    private var gestureY = 0f
-    private var gestureScale = 1f
+    private var grip: Grip? = null
 
-    /** Moves and scales the selected picture; [dx] and [dy] are fractions of the canvas. */
-    fun place(dx: Float, dy: Float, zoom: Float) {
-        val clip = selectedClip?.takeIf { view.kindOf(it) != Kind.Audio } ?: return
-        val from = gestureFrom ?: clip.placement.also {
-            gestureFrom = it
-            gestureX = 0f
-            gestureY = 0f
-            gestureScale = 1f
-            merging = false
+    /** What the picture under the finger holds on to. */
+    var holds by mutableStateOf(emptySet<Hold>())
+        private set
+
+    /** What [clip] covers of the canvas at the playhead, or null if it is not to be seen there. */
+    fun boxOf(clip: ClipView): CanvasBox? {
+        val at = timeline.originSample
+        if (view.trackOf(clip.id)?.visible != true || at !in clip.startSample until clip.endSample) return null
+        val (width, height) = clip.style?.let { measureText(it, view.width, view.height) } ?: (0 to 0)
+        return session.outline(clip.id, at, width, height)
+    }
+
+    /** The topmost clip that shows at ([x], [y]) on the canvas. */
+    private fun clipAt(x: Float, y: Float): ClipView? =
+        view.tracks.asReversed().firstNotNullOfOrNull { track -> track.clips.find { boxOf(it)?.holds(Offset(x, y)) == true } }
+
+    /** Selects what shows at ([x], [y]) on the canvas. Once more on a title opens it. */
+    fun tapAt(x: Float, y: Float) {
+        if (playing) togglePlay()
+        val clip = clipAt(x, y)
+        if (clip?.style != null && clip.id == selected) open(Panel.Text) else select(clip?.id ?: NONE)
+    }
+
+    /**
+     * Takes hold of the selected picture, or else of what shows at ([x], [y]) on the canvas.
+     * Returns whether there is anything that can be moved.
+     */
+    fun grab(x: Float, y: Float): Boolean {
+        if (playing) togglePlay()
+        val clip = selectedClip?.takeIf { boxOf(it) != null } ?: clipAt(x, y) ?: return false
+        if (!beginDrag(clip)) return false
+        grip = Grip(clip.id, placementOf(clip))
+        settle()
+        return true
+    }
+
+    /**
+     * Moves what is held by fractions of the canvas, zooms and turns it, clockwise and in degrees.
+     * Returns whether it has just caught on something.
+     */
+    fun place(dx: Float, dy: Float, zoom: Float = 1f, turn: Float = 0f): Boolean {
+        val grip = grip ?: return false
+        val before = grip.holds
+        merge(Command.SetPlacement(grip.clip, grip.move(dx, dy, zoom, turn), timeline.originSample))
+        holds = grip.holds
+        return (grip.holds - before).isNotEmpty()
+    }
+
+    fun letGo() {
+        grip = null
+        holds = emptySet()
+        settle()
+    }
+
+    /** Where [clip] was put for the moment at the playhead. */
+    fun placementOf(clip: ClipView): Placement = session.placementAt(clip.id, timeline.originSample) ?: clip.placement
+
+    fun setPlacement(placement: Placement) = merge(Command.SetPlacement(selected, placement, timeline.originSample))
+
+    fun resetPlacement() {
+        val clip = selectedClip ?: return
+        settle()
+        if (placementOf(clip) != Placement()) setPlacement(Placement())
+        if (clip.mirror) merge(Command.SetMirror(clip.id, false))
+        settle()
+    }
+
+    /** Puts the picture in the middle, just large enough to be seen whole or to leave nothing bare. */
+    fun fit(cover: Boolean) {
+        val clip = selectedClip ?: return
+        val box = session.outline(clip.id, timeline.originSample) ?: return
+        val now = placementOf(clip)
+        val angle = Math.toRadians(now.rotation / 10.0)
+        val (c, s) = abs(cos(angle)) to abs(sin(angle))
+        val (width, height) = view.width to view.height
+        val scale = now.scale * if (cover) {
+            maxOf((width * c + height * s) / box.width, (width * s + height * c) / box.height)
+        } else {
+            minOf(width / (box.width * c + box.height * s), height / (box.width * s + box.height * c))
         }
-        gestureX += dx
-        gestureY += dy
-        gestureScale *= zoom
-        val placement = Placement(
-            from.x + (gestureX * 1000).roundToInt(),
-            from.y + (gestureY * 1000).roundToInt(),
-            (from.scale * gestureScale).roundToInt(),
-        )
-        if (run(Command.SetPlacement(clip.id, placement), merging) != null) merging = true
+        // Rather a hair too small, or too large, than the other way round.
+        val rounded = if (cover) ceil(scale - 0.01) else floor(scale + 0.01)
+        settle()
+        setPlacement(now.copy(x = MIDDLE, y = MIDDLE, scale = rounded.toInt()))
+        settle()
     }
 
-    fun finishPlacing() {
-        gestureFrom = null
+    fun mirror(on: Boolean) = run(Command.SetMirror(selected, on))
+
+    fun setCrop(crop: Crop) = merge(Command.SetCrop(selected, crop))
+
+    /** The very frame of a file that is being cropped. */
+    suspend fun still(asset: Asset, us: Long): Bitmap? = library.still(asset, us, STILL_HEIGHT, exact = true)
+
+    /** Whether the playhead is on a key of [clip]. */
+    fun isOnKey(clip: ClipView): Boolean = clip.keys.any { view.rate.sampleToFrame(it) == playhead }
+
+    fun toggleKey() {
+        val clip = selectedClip ?: return
+        run(Command.SetKey(clip.id, timeline.originSample, !isOnKey(clip)))
     }
+
+    fun seekTo(sample: Long) = seek(view.rate.sampleToFrame(sample))
 
     // --- Keeping everything in step ---
 
     private fun changed() {
         engine.setProject(session)
-        if (selectedClip == null) select(NONE)
+        select(if (selectedClip == null) NONE else selected)
         if (view.clip(editedCut)?.cut == null) closeCut()
         if (!playing) {
             val before = playhead
@@ -465,7 +695,9 @@ class EditorViewModel(
     companion object {
         const val NONE = -1
         private const val SAVE_DELAY_MS = 500L
+        private const val STILL_HEIGHT = 720
 
-        /** How long a new transition lasts, in samples. */
+        /** In thousandths of the canvas height. */
+        private const val STICKER_SIZE = 250
     }
 }

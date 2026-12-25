@@ -17,7 +17,6 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -37,16 +36,11 @@ import androidx.core.view.WindowInsetsCompat
 import app.salep.editor.core.Asset
 import app.salep.editor.core.ClipView
 import app.salep.editor.core.Command
-import app.salep.editor.core.EditorSession
-import app.salep.editor.core.FrameRate
 import app.salep.editor.core.Kind
 import app.salep.editor.core.TextStyle
 import app.salep.editor.core.TrackFlag
-import app.salep.editor.media.MediaLibrary
-import app.salep.editor.media.PreviewEngine
-import app.salep.editor.ui.editor.EditorScreen
 import app.salep.editor.ui.editor.EditorViewModel
-import app.salep.editor.ui.theme.SalepTheme
+import app.salep.editor.ui.editor.Panel
 import java.io.IOException
 import java.time.Duration
 import org.junit.Assert.assertEquals
@@ -54,45 +48,16 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
-/** The real screen on the real Rust core; only decoding and files are stood in for. */
 @RunWith(RobolectricTestRunner::class)
 @Config(qualifiers = "tr-w400dp-h860dp-xhdpi")
-class EditorScreenTest {
-    @get:Rule val compose = createComposeRule()
-
-    private val rate = FrameRate(30, 1)
-    private var engine: PreviewEngine = StillEngine()
-    private val session = EditorSession.create("Deneme", 1920, 1080, rate)
-    private lateinit var vm: EditorViewModel
-    private var saved: String? = null
-
-    private val view get() = session.state.value
-
-    private fun at(frame: Long) = rate.frameToSample(frame)
-
-    private fun media(kind: Kind, uri: String = "content://$kind") = session.apply(
-        Command.AddAsset(Asset(kind = kind, uri = uri, name = "$kind.bin", durationUs = 2_000_000, width = 1920, height = 1080)),
-    )!!
-
-    private fun insert(asset: Int, frame: Long = 0, track: Int? = null) =
-        session.apply(Command.InsertMedia(asset, track, at(frame)))!!
-
+class EditorScreenTest : EditorBench() {
     private fun trackWith(kind: Kind): Int = insert(media(kind)).let { view.trackOf(it)!!.id }
-
-    private fun show(library: MediaLibrary = Shelf(), save: (String) -> Unit = { saved = it }) {
-        vm = EditorViewModel(session, engine, library, save)
-        compose.setContent { SalepTheme { EditorScreen(vm, onBack = {}) } }
-        compose.waitForIdle()
-    }
-
-    private fun clip(id: Int) = compose.onNodeWithTag("clip $id")
 
     private fun start(id: Int) = view.clip(id)!!.startSample
 
@@ -231,7 +196,7 @@ class EditorScreenTest {
         show()
         clip(id).performClick()
         compose.onNodeWithContentDescription("Böl").performClick()
-        compose.onNodeWithText("Bölmek için oynatma çizgisini klibin içine getir.").assertIsDisplayed()
+        compose.onNodeWithText("Önce oynatma çizgisini klibin içine getir.").assertIsDisplayed()
         assertEquals(1, view.tracks.single().clips.size)
     }
 
@@ -737,7 +702,7 @@ class EditorScreenTest {
         show()
         compose.runOnIdle {
             vm.select(title)
-            vm.editText()
+            vm.open(Panel.Text)
         }
         val field = compose.onNodeWithTag("text field")
         field.performTextReplacement("İki")

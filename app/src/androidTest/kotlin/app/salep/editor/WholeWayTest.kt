@@ -54,6 +54,7 @@ class WholeWayTest {
         compose.onNodeWithTag("text field").performTextReplacement("Salep")
         compose.onNodeWithText(text(R.string.done)).performClick()
         compose.onNodeWithTag("export").performClick()
+        compose.onNodeWithTag("start export").performClick()
         compose.waitUntil(5 * wait) { Exporter.state.value.let { it is ExportState.Done || it is ExportState.Failed } }
 
         val film = (Exporter.state.value as ExportState.Done).video

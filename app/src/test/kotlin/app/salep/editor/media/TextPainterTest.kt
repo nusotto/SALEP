@@ -1,7 +1,9 @@
 package app.salep.editor.media
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import androidx.test.core.app.ApplicationProvider
 import app.salep.editor.core.Align
 import app.salep.editor.core.TextStyle
 import org.junit.Assert.assertEquals
@@ -86,6 +88,24 @@ class TextPainterTest {
     }
 
     @Test
+    fun `half written text is in its place already`() {
+        val style = TextStyle("Şeker 🍬 ve\nsalep", background = 0xFF0000FF)
+        val whole = paintText(style, 1920, 1080, 1)!!.bitmap
+        fun written(letters: Int) = paintText(style, 1920, 1080, 1, letters)!!.bitmap
+        fun same(a: Bitmap, b: Bitmap, x: IntRange, y: IntRange) = x.all { i -> y.all { j -> a.getPixel(i, j) == b.getPixel(i, j) } }
+        val (across, down) = (0 until whole.width) to (0 until whole.height)
+        val upper = 0 until whole.height * 2 / 5
+        // Up to the sweet, which is one character of two halves.
+        val line = written(10)
+        assertEquals(whole.width to whole.height, line.width to line.height)
+        assertTrue("the first line is there", same(line, whole, across, upper))
+        assertTrue("the second is not", !same(line, whole, across, down))
+        assertTrue("its box is empty", same(line, written(0), across, whole.height * 3 / 5 until whole.height))
+        assertTrue("all is there", same(written(16), whole, across, down))
+        assertTrue("letters come one by one", !same(written(1), written(2), across, upper))
+    }
+
+    @Test
     fun `nothing to draw gives nothing`() {
         assertNull(paintText(TextStyle("  \n"), 1920, 1080, 1))
     }
@@ -94,5 +114,58 @@ class TextPainterTest {
     fun `huge text stays within what a GPU can hold`() {
         val bitmap = draw(TextStyle("SALEP\nSALEP\nSALEP\nSALEP", size = 1000), scale = 4)
         assertTrue(bitmap.width <= 4096 && bitmap.height <= 4096)
+    }
+
+    private fun Bitmap.count(test: (Int) -> Boolean) = (0 until width).sumOf { x -> (0 until height).count { y -> test(getPixel(x, y)) } }
+
+    @Test
+    fun `every font has its own look and its licence`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        Fonts.open(context)
+        val seen = mutableSetOf<List<Int>>()
+        for (font in Fonts.names) {
+            assertTrue(context.assets.open("fonts/${font.id}-OFL.txt").reader().readText().contains("SIL OPEN FONT LICENSE"))
+            val plain = draw(TextStyle("Şiir", size = 200, font = font.id))
+            assertTrue("${font.name} looks like another", seen.add(listOf(plain.width, plain.height, plain.count { Color.alpha(it) > 128 })))
+            val bold = draw(TextStyle("Şiir", size = 200, font = font.id, bold = true))
+            assertTrue("${font.name} in bold", bold.count { Color.alpha(it) > 128 } > plain.count { Color.alpha(it) > 128 })
+        }
+    }
+
+    @Test
+    fun `an unknown font is the device's own`() {
+        Fonts.open(ApplicationProvider.getApplicationContext())
+        assertTrue(draw(TextStyle("Salep", font = "../gone")).sameAs(draw(TextStyle("Salep"))))
+    }
+
+    @Test
+    fun `an outline runs around the letters and leaves them as they are`() {
+        val plain = draw(TextStyle("Salep", size = 200))
+        val lined = draw(TextStyle("Salep", size = 200, outline = 60, outlineColor = 0xFFFF0000))
+        assertEquals(plain.width to plain.height, lined.width to lined.height)
+        assertTrue("red around", lined.count { it == Color.RED } > 1000)
+        assertTrue("white inside", plain.count { it == Color.WHITE } == lined.count { it == Color.WHITE })
+        val (narrow, wide) = plain.inked() to lined.inked()
+        assertTrue("$wide around $narrow", narrow.first - wide.first in 9..16 && wide.last - narrow.last in 9..16)
+    }
+
+    @Test
+    fun `a shadow falls down to the right however finely it is drawn`() {
+        val style = TextStyle("Salep", size = 200, shadow = 0xFF0000FF)
+        val plain = draw(TextStyle("Salep", size = 200))
+        fun reach(scale: Int) = draw(style, scale).run {
+            assertTrue(count { Color.blue(it) > 200 && Color.red(it) < 40 && Color.alpha(it) > 60 } > 100)
+            inked().last / scale - plain.inked().last
+        }
+        assertTrue("${reach(1)}", reach(1) in 6..40)
+        assertTrue("${reach(1)} and ${reach(2)}", reach(2) in reach(1) - 3..reach(1) + 3)
+        val lined = draw(style.copy(outline = 60, outlineColor = 0xFFFF0000))
+        assertTrue("it lies beneath the outline", lined.count { it == Color.RED } > 1000)
+    }
+
+    @Test
+    fun `letters that are not written yet have neither outline nor shadow`() {
+        val style = TextStyle("Salep", outline = 60, outlineColor = 0xFFFF0000, shadow = 0xFF0000FF)
+        assertEquals(0, paintText(style, 1920, 1080, 1, 0)!!.bitmap.count { Color.alpha(it) > 0 })
     }
 }

@@ -4,16 +4,21 @@ import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import app.salep.editor.R
+import app.salep.editor.core.CycleKind
 import app.salep.editor.core.FrameRate
 import app.salep.editor.core.Kind
+import app.salep.editor.core.MoveKind
 import app.salep.editor.core.TrackView
 import app.salep.editor.core.TransitionKind
 import java.text.DecimalFormatSymbols
 import java.util.Locale
 
 /** 30000/1001 reads "29.97", 24000/1001 reads "23.976". */
-fun FrameRate.label(locale: Locale = Locale.getDefault()): String {
-    val thousandths = (num * 1000L + den / 2) / den
+fun FrameRate.label(locale: Locale = Locale.getDefault()): String = decimal((num * 1000L + den / 2) / den, locale)
+
+/** Thousandths as they are written here, with no more figures than it takes. */
+fun decimal(thousandths: Long, locale: Locale = Locale.getDefault()): String {
+    if (thousandths < 0) return "−" + decimal(-thousandths, locale)
     val fraction = (thousandths % 1000).toString().padStart(3, '0').trimEnd('0')
     val whole = (thousandths / 1000).toString()
     return if (fraction.isEmpty()) whole else whole + DecimalFormatSymbols.getInstance(locale).decimalSeparator + fraction
@@ -38,6 +43,32 @@ fun TrackView.label(): String = stringResource(
     },
     number,
 )
+
+/** Going, some have another name than coming. */
+@StringRes
+fun MoveKind.label(leaving: Boolean): Int = when (this) {
+    MoveKind.Fade -> if (leaving) R.string.motion_fade_out else R.string.motion_fade_in
+    MoveKind.Rise -> R.string.motion_rise
+    MoveKind.Drop -> R.string.motion_drop
+    MoveKind.SlideLeft -> if (leaving) R.string.motion_to_left else R.string.motion_from_right
+    MoveKind.SlideRight -> if (leaving) R.string.motion_to_right else R.string.motion_from_left
+    MoveKind.Grow -> R.string.motion_grow
+    MoveKind.Shrink -> R.string.motion_shrink
+    MoveKind.Spin -> R.string.motion_spin
+    MoveKind.Pop -> R.string.motion_pop
+    MoveKind.Type -> R.string.motion_type
+}
+
+@get:StringRes
+val CycleKind.label: Int
+    get() = when (this) {
+        CycleKind.Pulse -> R.string.motion_pulse
+        CycleKind.Swing -> R.string.motion_swing
+        CycleKind.Shake -> R.string.motion_shake
+        CycleKind.Float -> R.string.motion_float
+        CycleKind.Blink -> R.string.motion_blink
+        CycleKind.Turn -> R.string.motion_turn
+    }
 
 @get:StringRes
 val TransitionKind.label: Int

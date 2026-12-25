@@ -6,7 +6,10 @@ class EditException(val code: String) : Exception(code)
 /** A project file that cannot be opened: `tooNew`, or `damaged: …`. */
 class ProjectLoadException(message: String) : Exception(message)
 
-/** The Rust core. Positions are samples; -1 stands for "nothing" or "not possible". */
+/**
+ * The Rust core. Positions are samples. An id of -1 stands for "nothing", and a position of
+ * [Long.MIN_VALUE] for "not possible".
+ */
 internal object NativeCore {
     init {
         Runtime.getRuntime().loadLibrary("salep_jni")
@@ -22,7 +25,15 @@ internal object NativeCore {
     external fun redo(handle: Long): Boolean
     external fun resolveMove(handle: Long, clip: Int, track: Int, at: Long): Long
     external fun resolveTrim(handle: Long, clip: Int, end: Boolean, at: Long): Long
+
+    /** A [Placement] as JSON, or null for a sound. */
+    external fun placementAt(handle: Long, clip: Int, at: Long): String?
+
+    /** The numbers of a [CanvasBox], or null for a sound. */
+    external fun outline(handle: Long, clip: Int, at: Long, textWidth: Int, textHeight: Int): FloatArray?
     external fun frameToSample(num: Int, den: Int, frame: Long): Long
     external fun sampleToFrame(num: Int, den: Int, sample: Long): Long
     external fun dimensions(shortEdge: Int, aspectWidth: Int, aspectHeight: Int): Long
+    external fun videoBitrate(width: Int, height: Int, num: Int, den: Int, quality: Int): Int
+    external fun filmBytes(bitrate: Int, samples: Long): Long
 }

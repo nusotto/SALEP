@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::composition::Composition;
 use crate::edit::{FAR_SAMPLE, MAX_SAMPLE};
+use crate::magnet::gapless;
+use crate::pose::{Key, Motion};
+use crate::retime::{MAX_SPEED, MIN_SPEED, NORMAL_SPEED};
 use crate::time::{FrameRate, SAMPLE_RATE};
 use crate::transition::Transition;
 
@@ -24,7 +27,7 @@ impl Kind {
         self == clip || (self.is_picture() && clip.is_picture())
     }
 
-    fn is_picture(self) -> bool {
+    pub fn is_picture(self) -> bool {
         matches!(self, Kind::Video | Kind::Image)
     }
 }
@@ -52,19 +55,71 @@ pub struct Clip {
     pub id: u32,
     pub start: i64,
     pub len: i64,
-    /// Offset of the first shown unit inside the source, in the unit of the track.
+    /// Where in the source it sets out, in the unit of the track.
     pub source_in: i64,
+    /// How many units it is on from there where it begins. Always 0 at normal speed, where
+    /// `source_in` moves instead.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub run: i64,
+    /// How much of the source goes by, in thousandths; a still picture of it has 0.
+    #[serde(default = "normal_speed", skip_serializing_if = "is_normal_speed")]
+    pub speed: u32,
     pub content: Content,
+    /// Where it is on the canvas, as long as there are no `keys`.
     pub placement: Placement,
+    /// Sorted by time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<Key>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub motion: Motion,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub crop: Crop,
+    /// Left and right change places.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub mirror: bool,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub sound: Sound,
     /// How the picture passes over from the clip before, which this one then has to touch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition: Option<Transition>,
 }
 
 impl Clip {
+    /// One unit of `content` from its start, for a project to make something of.
+    pub fn new(content: Content) -> Self {
+        Self {
+            id: 0,
+            start: 0,
+            len: 1,
+            source_in: 0,
+            run: 0,
+            speed: NORMAL_SPEED,
+            content,
+            placement: Placement::default(),
+            keys: Vec::new(),
+            motion: Motion::default(),
+            crop: Crop::default(),
+            mirror: false,
+            sound: Sound::default(),
+            transition: None,
+        }
+    }
+
     pub fn end(&self) -> i64 {
         self.start + self.len
     }
+}
+
+pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+fn normal_speed() -> u32 {
+    NORMAL_SPEED
+}
+
+fn is_normal_speed(speed: &u32) -> bool {
+    *speed == NORMAL_SPEED
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,6 +150,17 @@ pub struct TextStyle {
     pub bold: bool,
     pub italic: bool,
     pub align: Align,
+    /// The name of a built-in font; anything else is the device's own.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub font: String,
+    /// How thick a line runs around the letters, in thousandths of their height.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub outline: u16,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub outline_color: u32,
+    /// ARGB; an alpha of zero means none.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub shadow: u32,
 }
 
 /// Where a picture sits on the canvas, in thousandths: its centre, and its size relative to
@@ -104,11 +170,96 @@ pub struct Placement {
     pub x: i32,
     pub y: i32,
     pub scale: i32,
+    /// Clockwise, in tenths of a degree. More than a full turn is one that keys turn through.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub rotation: i32,
+    /// In thousandths.
+    #[serde(default = "opaque", skip_serializing_if = "is_opaque")]
+    pub opacity: i32,
+}
+
+const OPAQUE: i32 = 1000;
+
+fn opaque() -> i32 {
+    OPAQUE
+}
+
+fn is_opaque(opacity: &i32) -> bool {
+    *opacity == OPAQUE
 }
 
 impl Default for Placement {
     fn default() -> Self {
-        Self { x: 500, y: 500, scale: 1000 }
+        Self { x: 500, y: 500, scale: 1000, rotation: 0, opacity: OPAQUE }
+    }
+}
+
+impl Placement {
+    /// The nearest that may be asked for.
+    pub fn held(self) -> Self {
+        Self {
+            x: self.x.clamp(-1000, 2000),
+            y: self.y.clamp(-1000, 2000),
+            scale: self.scale.clamp(50, 8000),
+            rotation: self.rotation.clamp(-36_000, 36_000),
+            opacity: self.opacity.clamp(0, OPAQUE),
+        }
+    }
+}
+
+/// What is cut off each side of a picture as it stands upright, in thousandths of its size.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Crop {
+    pub left: u16,
+    pub top: u16,
+    pub right: u16,
+    pub bottom: u16,
+}
+
+impl Crop {
+    /// At most this much goes, so that something is left.
+    const MOST: u16 = 950;
+
+    /// The nearest that may be asked for.
+    pub fn held(self) -> Self {
+        let (left, top) = (self.left.min(Self::MOST), self.top.min(Self::MOST));
+        Self {
+            left,
+            top,
+            right: self.right.min(Self::MOST - left),
+            bottom: self.bottom.min(Self::MOST - top),
+        }
+    }
+
+    /// How wide and how high the rest is, from 0 to 1.
+    pub fn rest(self) -> (f32, f32) {
+        let rest = |a: u16, b: u16| 1.0 - (a + b) as f32 / 1000.0;
+        (rest(self.left, self.right), rest(self.top, self.bottom))
+    }
+}
+
+/// How a clip sounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Sound {
+    /// In thousandths of how loud the file is.
+    pub volume: u16,
+    /// How long it takes to come up and to die away, in samples of the timeline.
+    pub fade_in: i64,
+    pub fade_out: i64,
+}
+
+impl Default for Sound {
+    fn default() -> Self {
+        Self { volume: 1000, fade_in: 0, fade_out: 0 }
+    }
+}
+
+impl Sound {
+    /// The nearest that may be asked for.
+    pub fn held(self) -> Self {
+        let fade = |len: i64| len.clamp(0, 10 * SAMPLE_RATE);
+        Self { volume: self.volume.min(2000), fade_in: fade(self.fade_in), fade_out: fade(self.fade_out) }
     }
 }
 
@@ -145,6 +296,11 @@ pub struct Project {
     pub name: String,
     pub composition: Composition,
     pub quantize: bool,
+    /// The main track closes its gaps, and the other clips go along with it.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub magnet: bool,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub main: Option<u32>,
     /// Bottom to top: the index is the z-order.
     pub tracks: Vec<Track>,
     pub assets: Vec<Asset>,
@@ -157,6 +313,8 @@ impl Project {
             name: name.into(),
             composition,
             quantize: true,
+            magnet: true,
+            main: None,
             tracks: Vec::new(),
             assets: Vec::new(),
             next_id: 1,
@@ -167,8 +325,19 @@ impl Project {
         self.composition.rate()
     }
 
+    pub(crate) fn new_id(&mut self) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
     pub fn track(&self, id: u32) -> Option<&Track> {
         self.tracks.iter().find(|t| t.id == id)
+    }
+
+    /// The index of the main track, if there is one.
+    pub fn main_track(&self) -> Option<usize> {
+        self.tracks.iter().position(|t| Some(t.id) == self.main)
     }
 
     pub fn asset(&self, id: u32) -> Option<&Asset> {
@@ -223,6 +392,12 @@ impl Project {
         if ids.len() != count || ids.last().is_some_and(|&id| id >= self.next_id) {
             return Err("ids are not unique");
         }
+        if self.main.is_some() {
+            let main = self.main_track().map(|t| &self.tracks[t]);
+            if !self.magnet || !main.is_some_and(|t| t.kind.is_picture() && gapless(&t.clips)) {
+                return Err("the main track has gaps");
+            }
+        }
         for track in &self.tracks {
             let mut cursor = 0;
             for (i, clip) in track.clips.iter().enumerate() {
@@ -236,12 +411,37 @@ impl Project {
                 if clip.len < 1 || clip.len > FAR_SAMPLE || clip.start > FAR_SAMPLE {
                     return Err("clip length out of range");
                 }
-                let source = self.source_len(clip);
-                let inside = source.map_or(clip.source_in == 0, |n| {
-                    clip.source_in >= 0 && clip.source_in <= n && clip.len <= n - clip.source_in
-                });
+                if clip.speed != 0 && !(MIN_SPEED..=MAX_SPEED).contains(&clip.speed) {
+                    return Err("speed out of range");
+                }
+                if !(0..=FAR_SAMPLE).contains(&clip.source_in) || clip.run.abs() > FAR_SAMPLE {
+                    return Err("clip outside its source");
+                }
+                let inside = match (self.reach(clip), self.source_len(clip)) {
+                    (Some(reach), _) => reach.back >= 0 && clip.len <= reach.ahead,
+                    (None, Some(n)) => clip.source_in < n && clip.run == 0,
+                    (None, None) => (clip.source_in, clip.run, clip.speed) == (0, 0, NORMAL_SPEED),
+                };
                 if !inside {
                     return Err("clip outside its source");
+                }
+                if clip.sound != clip.sound.held() {
+                    return Err("sound out of range");
+                }
+                if clip.crop != clip.crop.held() {
+                    return Err("nothing left of a picture");
+                }
+                if clip.keys.iter().any(|k| k.at.abs() > FAR_SAMPLE)
+                    || !clip.keys.is_sorted_by(|a, b| a.at < b.at)
+                {
+                    return Err("keys out of order");
+                }
+                let Motion { enter, leave, cycle } = clip.motion;
+                let lens = [enter.map(|m| m.len), leave.map(|m| m.len), cycle.map(|c| c.len)];
+                if lens.iter().flatten().any(|len| !(1..=MAX_SAMPLE).contains(len))
+                    || cycle.is_some_and(|c| !(0..c.len).contains(&c.from))
+                {
+                    return Err("motion out of range");
                 }
                 if let Some(transition) = clip.transition {
                     if track.kind == Kind::Audio || !track.touches(i) {

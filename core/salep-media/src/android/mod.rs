@@ -3,10 +3,10 @@
 pub mod export;
 pub mod preview;
 pub mod probe;
+pub mod sound;
 pub mod window;
 
 mod scene;
-mod sound;
 mod speaker;
 mod still;
 mod sys;

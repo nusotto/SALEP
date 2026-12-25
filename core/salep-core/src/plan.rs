@@ -1,6 +1,8 @@
 //! What to draw and what to play at a given moment. Preview and export both work from this.
 
-use crate::model::{Clip, Content, Kind, Placement, Project, TextStyle, Track};
+use crate::model::{Clip, Content, Crop, Kind, Project, TextStyle, Track};
+use crate::pose::{pose, Pose};
+use crate::retime::NORMAL_SPEED;
 use crate::time::SAMPLE_RATE;
 use crate::transition::TransitionKind;
 
@@ -8,7 +10,9 @@ use crate::transition::TransitionKind;
 pub struct Layer {
     pub clip: u32,
     pub source: LayerSource,
-    pub placement: Placement,
+    pub pose: Pose,
+    pub crop: Crop,
+    pub mirror: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -62,16 +66,17 @@ fn drawn(p: &Project, track: &Track, frame: i64) -> Option<Drawn> {
     for cut in [next, next.saturating_sub(1)] {
         let Some(passage) = track.passage(cut) else { continue };
         if let Some(at) = passage.at(frame) {
-            let from = layer(p, &track.clips[cut - 1], frame)?;
-            let to = layer(p, &track.clips[cut], frame)?;
+            let from = layer(p, track, cut - 1, frame)?;
+            let to = layer(p, track, cut, frame)?;
             return Some(Drawn::Passing { from, to, kind: passage.kind, at });
         }
     }
-    let clip = &track.clips[next.checked_sub(1)?];
-    (frame < clip.end()).then(|| layer(p, clip, frame)).flatten().map(Drawn::One)
+    let i = next.checked_sub(1)?;
+    (frame < track.clips[i].end()).then(|| layer(p, track, i, frame)).flatten().map(Drawn::One)
 }
 
-fn layer(p: &Project, clip: &Clip, frame: i64) -> Option<Layer> {
+fn layer(p: &Project, track: &Track, i: usize, frame: i64) -> Option<Layer> {
+    let clip = &track.clips[i];
     let source = match &clip.content {
         Content::Text { style } => LayerSource::Text(style.clone()),
         Content::Media { asset } => match p.asset(*asset)?.kind {
@@ -80,14 +85,16 @@ fn layer(p: &Project, clip: &Clip, frame: i64) -> Option<Layer> {
             _ => return None,
         },
     };
-    Some(Layer { clip: clip.id, source, placement: clip.placement })
+    let Clip { id, crop, mirror, .. } = *clip;
+    Some(Layer { clip: id, source, pose: pose(track, i, frame), crop, mirror })
 }
 
 /// A transition shows clips beyond their ends. Where the source has nothing more, its first or
 /// last picture stands still.
 fn source_time(p: &Project, clip: &Clip, frame: i64) -> i64 {
-    let last = p.source_len(clip).map_or(0, |n| n - 1);
-    p.rate().frame_to_us((clip.source_in + frame - clip.start).clamp(0, last))
+    let k = frame - clip.start;
+    let k = p.reach(clip).map_or(k, |r| k.clamp(-r.back, r.ahead - 1));
+    p.rate().thousandths_to_us(clip.position(k))
 }
 
 /// A clip that is about to come into the picture.
@@ -113,48 +120,66 @@ pub fn upcoming(p: &Project, frame: i64, within: i64) -> Vec<Arrival> {
             }
             if first > frame {
                 let kind = passage.map(|t| t.kind);
-                soon.extend(layer(p, clip, first).map(|layer| Arrival { layer, kind }));
+                soon.extend(layer(p, track, i, first).map(|layer| Arrival { layer, kind }));
             }
         }
     }
     soon
 }
 
-/// A rectangle in canvas pixels.
+/// A rectangle in canvas pixels, turned about its centre by so many degrees clockwise.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Quad {
     pub x: f32,
     pub y: f32,
     pub w: f32,
     pub h: f32,
+    pub turn: f32,
 }
 
 impl Quad {
     /// Divides the size around the same centre, for pictures drawn finer than they are shown.
     pub fn shrink(self, by: f32) -> Self {
         let (w, h) = (self.w / by, self.h / by);
-        Self { x: self.x + (self.w - w) / 2.0, y: self.y + (self.h - h) / 2.0, w, h }
+        Self { x: self.x + (self.w - w) / 2.0, y: self.y + (self.h - h) / 2.0, w, h, turn: self.turn }
     }
 }
 
-/// Fits a picture inside the canvas, then applies the clip's own placement.
-pub fn fit(canvas: (u32, u32), content: (u32, u32), rotation: u16, placement: Placement) -> Quad {
+/// Fits what is left of a picture inside the canvas, then puts it where it belongs.
+pub fn fit(canvas: (u32, u32), content: (u32, u32), rotation: u16, crop: Crop, pose: Pose) -> Quad {
     let (w, h) = if rotation % 180 == 90 { (content.1, content.0) } else { content };
-    let (w, h) = (w.max(1) as f32, h.max(1) as f32);
+    let rest = crop.rest();
+    let (w, h) = (w.max(1) as f32 * rest.0, h.max(1) as f32 * rest.1);
     let scale = (canvas.0 as f32 / w).min(canvas.1 as f32 / h);
-    centred(canvas, w * scale, h * scale, placement)
+    centred(canvas, w * scale, h * scale, pose)
 }
 
 /// Places a picture that is already at canvas scale, such as rendered text.
-pub fn place(canvas: (u32, u32), size: (u32, u32), placement: Placement) -> Quad {
-    centred(canvas, size.0 as f32, size.1 as f32, placement)
+pub fn place(canvas: (u32, u32), size: (u32, u32), pose: Pose) -> Quad {
+    centred(canvas, size.0 as f32, size.1 as f32, pose)
 }
 
-fn centred(canvas: (u32, u32), w: f32, h: f32, p: Placement) -> Quad {
-    let (w, h) = (w * p.scale as f32 / 1000.0, h * p.scale as f32 / 1000.0);
-    let x = canvas.0 as f32 * p.x as f32 / 1000.0 - w / 2.0;
-    let y = canvas.1 as f32 * p.y as f32 / 1000.0 - h / 2.0;
-    Quad { x, y, w, h }
+fn centred(canvas: (u32, u32), w: f32, h: f32, p: Pose) -> Quad {
+    let (w, h) = (w * p.scale / 1000.0, h * p.scale / 1000.0);
+    let x = canvas.0 as f32 * p.x / 1000.0 - w / 2.0;
+    let y = canvas.1 as f32 * p.y / 1000.0 - h / 2.0;
+    Quad { x, y, w, h, turn: p.turn }
+}
+
+/// Where a clip was put on the canvas for sample `at`, whatever its motion makes of that. How large
+/// `text` is only the one who draws it knows.
+pub fn outline(p: &Project, clip: u32, at: i64, text: (u32, u32)) -> Option<Quad> {
+    let pose = p.placement_at(clip, at)?.into();
+    let (t, c) = p.find_clip(clip)?;
+    let clip = &p.tracks[t].clips[c];
+    let canvas = p.composition.size();
+    Some(match clip.content {
+        Content::Text { .. } => place(canvas, text, pose),
+        Content::Media { asset } => {
+            let asset = p.asset(asset)?;
+            fit(canvas, (asset.width, asset.height), asset.rotation, clip.crop, pose)
+        }
+    })
 }
 
 /// A stretch of sound, in samples.
@@ -164,7 +189,14 @@ pub struct Segment {
     pub asset: u32,
     pub start: i64,
     pub len: i64,
+    /// Where in the source it sets out.
     pub source_in: i64,
+    /// How much of the source goes by, in thousandths.
+    pub speed: u32,
+    /// How long it has run from there where it begins. Always 0 at normal speed.
+    pub lead: i64,
+    /// In thousandths.
+    pub volume: u16,
     /// How long it takes to come up, and to die away before its end.
     pub fade_in: i64,
     pub fade_out: i64,
@@ -173,6 +205,27 @@ pub struct Segment {
 impl Segment {
     pub fn end(&self) -> i64 {
         self.start + self.len
+    }
+
+    /// Which source sample is due `k` samples after the start.
+    pub fn source_at(&self, k: i64) -> i64 {
+        self.source_in + ((self.lead + k) * self.speed as i64).div_euclid(1000)
+    }
+
+    /// How long `source` samples last.
+    fn lasting(&self, source: i64) -> i64 {
+        (source.max(0) * 1000).div_euclid(self.speed as i64)
+    }
+
+    /// Begins `by` samples earlier.
+    fn reach_back(&mut self, by: i64) {
+        self.start -= by;
+        self.len += by;
+        if self.speed == NORMAL_SPEED {
+            self.source_in -= by;
+        } else {
+            self.lead -= by;
+        }
     }
 }
 
@@ -186,10 +239,11 @@ pub fn segments(p: &Project) -> Vec<Segment> {
         let mut previous = None;
         for (i, clip) in track.clips.iter().enumerate() {
             let mut before = previous.and_then(|at: usize| all.get_mut(at));
-            let mut segment = sound_of(p, track, clip);
+            let mut segment = sound_of(p, track, clip).filter(|s| s.volume > 0);
             if let (Some(last), Some(next)) = (&mut before, &segment) {
                 if continues(last, next) {
                     last.len += next.len;
+                    last.fade_out = next.fade_out;
                     continue;
                 }
             }
@@ -197,16 +251,15 @@ pub fn segments(p: &Project) -> Vec<Segment> {
                 let cut = p.to_sample(track, clip.start);
                 let (from, to) = (p.to_sample(track, passage.start), p.to_sample(track, passage.end));
                 if let Some(last) = before {
-                    let more = sound_len(p, last.asset) - last.source_in - last.len;
-                    last.len += more.clamp(0, to - cut);
-                    last.fade_out = last.end() - from;
+                    let more = last.lasting(sound_len(p, last.asset) - last.source_at(last.len));
+                    let more = more.min(to - cut);
+                    last.len += more;
+                    last.fade_out = longer(last.fade_out, more, last.end() - from);
                 }
                 if let Some(next) = &mut segment {
-                    let more = next.source_in.clamp(0, cut - from);
-                    next.start -= more;
-                    next.source_in -= more;
-                    next.len += more;
-                    next.fade_in = to - next.start;
+                    let more = next.lasting(next.source_at(0)).min(cut - from);
+                    next.reach_back(more);
+                    next.fade_in = longer(next.fade_in, more, to - next.start);
                 }
             }
             previous = segment.map(|segment| {
@@ -218,34 +271,70 @@ pub fn segments(p: &Project) -> Vec<Segment> {
     all
 }
 
+/// A fade of its own goes on into what a transition adds to a clip. The longer one counts.
+fn longer(own: i64, more: i64, passage: i64) -> i64 {
+    if own > 0 {
+        passage.max(own + more)
+    } else {
+        passage
+    }
+}
+
 /// How much sound a file has, in samples.
 fn sound_len(p: &Project, asset: u32) -> i64 {
     p.asset(asset).map_or(0, |a| (a.duration_us as i128 * SAMPLE_RATE as i128 / 1_000_000) as i64)
 }
 
 fn continues(a: &Segment, b: &Segment) -> bool {
-    a.asset == b.asset && a.end() == b.start && a.source_in + a.len == b.source_in
+    let goes_on = if a.speed == NORMAL_SPEED {
+        a.source_in + a.len == b.source_in
+    } else {
+        a.source_in == b.source_in && a.lead + a.len == b.lead
+    };
+    (a.asset, a.speed, a.volume, a.end(), a.fade_out, 0)
+        == (b.asset, b.speed, b.volume, b.start, 0, b.fade_in)
+        && goes_on
 }
 
-fn sound_of(p: &Project, track: &Track, clip: &Clip) -> Option<Segment> {
+/// What of a clip is heard, unless it is silent by nature.
+pub(crate) fn sound_of(p: &Project, track: &Track, clip: &Clip) -> Option<Segment> {
     let Content::Media { asset: id } = clip.content else { return None };
+    let Clip { speed, sound, .. } = *clip;
     let asset = p.asset(id)?;
+    if speed == 0 {
+        return None;
+    }
     let (start, end) = (p.to_sample(track, clip.start), p.to_sample(track, clip.end()));
-    let source_in = match asset.kind {
-        Kind::Audio => clip.source_in,
-        // Measured from where the source would begin on the timeline, so that the pieces of a
-        // split clip agree on every sample.
-        Kind::Video if asset.has_audio => start - p.rate().frame_to_sample(clip.start - clip.source_in),
+    let normal = speed == NORMAL_SPEED;
+    let (source_in, lead) = match asset.kind {
+        Kind::Audio => (clip.source_in, clip.run),
+        // Measured from where the source would begin on the timeline, or the clip if it had never
+        // been cut, so that the pieces of a split clip agree on every sample.
+        Kind::Video if asset.has_audio && normal => {
+            (start - p.rate().frame_to_sample(clip.start - clip.source_in), 0)
+        }
+        Kind::Video if asset.has_audio => {
+            let set_out = p.rate().frame_to_sample(clip.start - clip.run);
+            (p.rate().frame_to_sample(clip.source_in), start - set_out)
+        }
         _ => return None,
     };
-    Some(Segment { clip: clip.id, asset: id, start, len: end - start, source_in, fade_in: 0, fade_out: 0 })
+    let len = end - start;
+    let (mut fade_in, mut fade_out) = (sound.fade_in, sound.fade_out);
+    if fade_in + fade_out > len {
+        fade_in = len * fade_in / (fade_in + fade_out);
+        fade_out = len - fade_in;
+    }
+    let volume = sound.volume;
+    Some(Segment { clip: clip.id, asset: id, start, len, source_in, speed, lead, volume, fade_in, fade_out })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::edit::{Command::*, TrackFlag};
-    use crate::model::Kind;
+    use crate::model::{Asset, Kind, Placement};
+    use crate::pose::{Cycle, CycleKind, Motion};
     use crate::testkit::*;
     use crate::time::FrameRate;
     use crate::transition::Transition;
@@ -421,9 +510,9 @@ mod tests {
         let mut p = project(ntsc());
         let v = p.add_asset(Kind::Video, 5_000_000);
         let i = p.add_asset(Kind::Image, 0);
-        let clip = p.run(InsertMedia { asset: v, track: None, at: 0 }).unwrap().unwrap();
+        let clip = p.run(InsertMedia { asset: v, track: None, at: 0, over: false }).unwrap().unwrap();
         p.run(TrimStart { clip, at: p.at(3) }).unwrap();
-        let pic = p.run(InsertMedia { asset: i, track: None, at: 0 }).unwrap().unwrap();
+        let pic = p.run(InsertMedia { asset: i, track: None, at: 0, over: false }).unwrap().unwrap();
         let title = p.run(InsertText { style: style("t"), track: None, at: 0 }).unwrap().unwrap();
         assert_eq!(ids(&p, 2), [pic, title]);
         assert_eq!(ids(&p, 10), [clip, pic, title]);
@@ -473,25 +562,72 @@ mod tests {
         assert_eq!(soon.kind, None);
     }
 
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> Quad {
+        Quad { x, y, w, h, turn: 0.0 }
+    }
+
     #[test]
     fn portrait_video_fits_upright() {
-        let whole = Placement::default();
-        assert_eq!(fit((1080, 1920), (1920, 1080), 90, whole), Quad { x: 0.0, y: 0.0, w: 1080.0, h: 1920.0 });
-        assert_eq!(fit((1920, 1080), (1920, 1080), 0, whole), Quad { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 });
+        let (all, whole) = (Crop::default(), Pose::from(Placement::default()));
+        assert_eq!(fit((1080, 1920), (1920, 1080), 90, all, whole), rect(0.0, 0.0, 1080.0, 1920.0));
+        assert_eq!(fit((1920, 1080), (1920, 1080), 0, all, whole), rect(0.0, 0.0, 1920.0, 1080.0));
         // A portrait clip on a landscape canvas keeps its shape between two bars.
-        assert_eq!(
-            fit((1920, 1080), (1920, 1080), 270, whole),
-            Quad { x: 656.25, y: 0.0, w: 607.5, h: 1080.0 }
-        );
-        let corner = Placement { x: 250, y: 250, scale: 500 };
-        assert_eq!(fit((1920, 1080), (640, 360), 0, corner), Quad { x: 0.0, y: 0.0, w: 960.0, h: 540.0 });
+        assert_eq!(fit((1920, 1080), (1920, 1080), 270, all, whole), rect(656.25, 0.0, 607.5, 1080.0));
+        let corner = Placement { x: 250, y: 250, scale: 500, ..Placement::default() };
+        assert_eq!(fit((1920, 1080), (640, 360), 0, all, corner.into()), rect(0.0, 0.0, 960.0, 540.0));
+    }
+
+    #[test]
+    fn what_a_crop_leaves_fits_the_canvas() {
+        let whole = Pose::from(Placement::default());
+        // The middle half of a wide picture is as high as before and half as wide.
+        let crop = Crop { left: 250, right: 250, ..Crop::default() };
+        assert_eq!(fit((1920, 1080), (1920, 1080), 0, crop, whole), rect(480.0, 0.0, 960.0, 1080.0));
+        // Sides are those of the upright picture.
+        let crop = Crop { top: 500, ..Crop::default() };
+        assert_eq!(fit((1000, 1000), (1000, 500), 90, crop, whole), rect(0.0, 0.0, 1000.0, 1000.0));
+        let turned = Placement { rotation: 300, ..Placement::default() };
+        assert_eq!(fit((1920, 1080), (1920, 1080), 0, Crop::default(), turned.into()).turn, 30.0);
+    }
+
+    #[test]
+    fn the_outline_is_where_a_clip_was_put() {
+        let mut p = project(fps(30));
+        let asset = Asset {
+            kind: Kind::Video,
+            duration_us: 1_000_000,
+            width: 1920,
+            height: 1080,
+            rotation: 90,
+            ..Asset::default()
+        };
+        let v = p.run(AddAsset { asset }).unwrap().unwrap();
+        let film = p.run(InsertMedia { asset: v, track: None, at: 0, over: false }).unwrap().unwrap();
+        assert_eq!(outline(&p, film, 0, (0, 0)), Some(rect(656.25, 0.0, 607.5, 1080.0)));
+        // Where the keys take it, but not where it swings on its way.
+        let cycle = Some(Cycle { kind: CycleKind::Swing, len: 10, from: 0 });
+        p.run(SetMotion { clip: film, motion: Motion { cycle, ..Motion::default() } }).unwrap();
+        for (f, x) in [(0, 0), (20, 1000)] {
+            p.run(SetKey { clip: film, at: p.at(f), on: true }).unwrap();
+            let placement = Placement { x, rotation: 900, ..Placement::default() };
+            p.run(SetPlacement { clip: film, placement, at: p.at(f) }).unwrap();
+        }
+        let half_way = outline(&p, film, p.at(10), (0, 0)).unwrap();
+        assert_eq!(half_way, Quad { turn: 90.0, ..rect(656.25, 0.0, 607.5, 1080.0) });
+        // Text is as large as it was drawn.
+        let title = p.run(InsertText { style: style("a"), track: None, at: 0 }).unwrap().unwrap();
+        assert_eq!(outline(&p, title, 0, (200, 80)), Some(rect(860.0, 500.0, 200.0, 80.0)));
+        let sound = p.add_asset(Kind::Audio, 1_000_000);
+        let sound = p.run(InsertMedia { asset: sound, track: None, at: 0, over: false }).unwrap().unwrap();
+        assert_eq!((outline(&p, sound, 0, (1, 1)), outline(&p, 999, 0, (1, 1))), (None, None));
     }
 
     #[test]
     fn text_keeps_its_own_size() {
-        let q = place((1000, 1000), (300, 100), Placement { x: 500, y: 900, scale: 1000 });
-        assert_eq!(q, Quad { x: 350.0, y: 850.0, w: 300.0, h: 100.0 });
-        let fine = place((1000, 1000), (600, 200), Placement { x: 500, y: 900, scale: 1000 });
+        let low = Pose::from(Placement { y: 900, ..Placement::default() });
+        let q = place((1000, 1000), (300, 100), low);
+        assert_eq!(q, rect(350.0, 850.0, 300.0, 100.0));
+        let fine = place((1000, 1000), (600, 200), low);
         assert_eq!(fine.shrink(2.0), q, "drawn with twice the detail, it looks the same");
     }
 
@@ -519,9 +655,9 @@ mod tests {
         let v = p.add_asset(Kind::Video, 1_000_000);
         let a = p.add_asset(Kind::Audio, 1_000_000);
         let i = p.add_asset(Kind::Image, 0);
-        let clip = p.run(InsertMedia { asset: v, track: None, at: p.at(3) }).unwrap().unwrap();
-        let sound = p.run(InsertMedia { asset: a, track: None, at: 0 }).unwrap().unwrap();
-        p.run(InsertMedia { asset: i, track: None, at: 0 }).unwrap();
+        let clip = p.run(InsertMedia { asset: v, track: None, at: p.at(3), over: false }).unwrap().unwrap();
+        let sound = p.run(InsertMedia { asset: a, track: None, at: 0, over: false }).unwrap().unwrap();
+        p.run(InsertMedia { asset: i, track: None, at: 0, over: false }).unwrap();
         let ids = |p: &Project| segments(p).iter().map(|s| s.clip).collect::<Vec<_>>();
         assert_eq!(ids(&p), [sound, clip]);
         assert_eq!((segments(&p)[1].start, segments(&p)[1].len), (4800, 48_000));

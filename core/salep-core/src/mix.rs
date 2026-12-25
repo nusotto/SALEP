@@ -3,6 +3,8 @@
 use std::f32::consts::FRAC_PI_2;
 
 use crate::plan::Segment;
+use crate::retime::NORMAL_SPEED;
+use crate::stretch::Stretch;
 
 pub trait SoundSource {
     /// Fills `out` with stereo samples of the segment's source, starting at source sample `from`.
@@ -12,6 +14,8 @@ pub trait SoundSource {
 #[derive(Default)]
 pub struct Mixer {
     scratch: Vec<f32>,
+    /// One for each clip that is heard at another speed.
+    stretches: Vec<Stretch>,
 }
 
 impl Mixer {
@@ -19,6 +23,8 @@ impl Mixer {
     pub fn render(&mut self, segments: &[Segment], at: i64, out: &mut [f32], source: &mut impl SoundSource) {
         out.fill(0.0);
         let end = at + (out.len() / 2) as i64;
+        let heard = |s: &Segment| s.start < end && at < s.end();
+        self.stretches.retain(|stretch| segments.iter().any(|s| heard(s) && stretch.belongs_to(s)));
         for segment in segments {
             let (from, to) = (segment.start.max(at), segment.end().min(end));
             if from >= to {
@@ -27,8 +33,18 @@ impl Mixer {
             let range = (from - at) as usize * 2..(to - at) as usize * 2;
             self.scratch.clear();
             self.scratch.resize(range.len(), 0.0);
-            source.read(segment, segment.source_in + from - segment.start, &mut self.scratch);
-            fade(segment, from - segment.start, &mut self.scratch);
+            let k = from - segment.start;
+            if segment.speed == NORMAL_SPEED {
+                source.read(segment, segment.source_at(k), &mut self.scratch);
+            } else {
+                let known = self.stretches.iter().position(|s| s.belongs_to(segment));
+                let i = known.unwrap_or_else(|| {
+                    self.stretches.push(Stretch::new(segment));
+                    self.stretches.len() - 1
+                });
+                self.stretches[i].read(segment, k, &mut self.scratch, source);
+            }
+            shape(segment, k, &mut self.scratch);
             for (o, s) in out[range].iter_mut().zip(&self.scratch) {
                 *o += s;
             }
@@ -39,10 +55,14 @@ impl Mixer {
     }
 }
 
-/// Turns down the ends of a segment, of which `samples` begin at position `at`. Two sounds that
-/// pass over into each other this way stay equally loud together.
-fn fade(segment: &Segment, at: i64, samples: &mut [f32]) {
+/// Turns a segment, of which `samples` begin at position `at`, to its volume and its ends down.
+/// Two sounds that pass over into each other this way stay equally loud together.
+fn shape(segment: &Segment, at: i64, samples: &mut [f32]) {
+    let volume = segment.volume as f32 / 1000.0;
     if segment.fade_in == 0 && segment.fade_out == 0 {
+        if volume != 1.0 {
+            samples.iter_mut().for_each(|s| *s *= volume);
+        }
         return;
     }
     let level = |done: i64, of: i64| {
@@ -53,7 +73,7 @@ fn fade(segment: &Segment, at: i64, samples: &mut [f32]) {
         }
     };
     for (i, pair) in (at..).zip(samples.chunks_exact_mut(2)) {
-        let gain = level(i, segment.fade_in) * level(segment.len - 1 - i, segment.fade_out);
+        let gain = volume * level(i, segment.fade_in) * level(segment.len - 1 - i, segment.fade_out);
         pair.iter_mut().for_each(|s| *s *= gain);
     }
 }
@@ -75,7 +95,8 @@ mod tests {
     }
 
     fn segment(clip: u32, start: i64, len: i64, source_in: i64) -> Segment {
-        Segment { clip, asset: 1, start, len, source_in, fade_in: 0, fade_out: 0 }
+        let (speed, lead, volume) = (1000, 0, 1000);
+        Segment { clip, asset: 1, start, len, source_in, fade_in: 0, fade_out: 0, speed, lead, volume }
     }
 
     #[test]
@@ -146,6 +167,18 @@ mod tests {
         assert_eq!(parts, whole);
         assert!(whole[30 * 2] > 0.0 && whole[30 * 2] < 0.02);
         assert_eq!(whole[150 * 2], 1.0);
+    }
+
+    #[test]
+    fn the_volume_applies_on_top_of_a_fade() {
+        let loud = Segment { fade_in: 100, ..segment(1, 0, 200, 0) };
+        let [mut full, mut half] = [vec![0.0; 400], vec![0.0; 400]];
+        Mixer::default().render(&[loud], 0, &mut full, &mut Steady(0.6));
+        Mixer::default().render(&[Segment { volume: 500, ..loud }], 0, &mut half, &mut Steady(0.6));
+        assert!(full.iter().zip(&half).all(|(f, h)| (f / 2.0 - h).abs() < 1e-6));
+        assert_eq!(half[300], 0.3);
+        Mixer::default().render(&[Segment { volume: 2000, ..loud }], 0, &mut full, &mut Steady(0.6));
+        assert_eq!(full[300], 1.0, "never beyond what fits");
     }
 
     #[test]

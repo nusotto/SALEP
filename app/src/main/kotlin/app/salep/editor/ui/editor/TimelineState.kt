@@ -90,13 +90,13 @@ class TimelineState {
     fun samples(px: Float): Long = (px * samplesPerPx).roundToLong()
 
     /**
-     * The start or end of a clip within [reach] of [sample]. None once frames are wider than that,
-     * because then each of them is easy enough to hit.
+     * The start or end of a clip, or one of the [keys], within [reach] of [sample]. None once frames
+     * are wider than that, because then each of them is easy enough to hit.
      */
-    fun cutNear(sample: Long, view: ProjectView): Long? {
+    fun cutNear(sample: Long, view: ProjectView, keys: List<Long> = emptyList()): Long? {
         val reach = samples(reach)
         if (view.rate.frameToSample(1) >= reach) return null
-        return view.tracks.flatMap { it.clips }.flatMap { listOf(it.startSample, it.endSample) }
+        return view.tracks.flatMap { it.clips }.flatMap { listOf(it.startSample, it.endSample) }.plus(keys)
             .minByOrNull { abs(it - sample) }?.takeIf { abs(it - sample) <= reach }
     }
 

@@ -20,16 +20,20 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,6 +44,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import app.salep.editor.R
 import app.salep.editor.data.ProjectSummary
 import app.salep.editor.ui.label
@@ -51,8 +56,11 @@ fun HomeScreen(
     projects: List<ProjectSummary>,
     onNew: () -> Unit,
     onOpen: (ProjectSummary) -> Unit,
+    onRename: (ProjectSummary, String) -> Unit,
+    onCopy: (ProjectSummary) -> Unit,
     onDelete: (ProjectSummary) -> Unit,
 ) {
+    var renaming by remember { mutableStateOf<ProjectSummary?>(null) }
     var deleting by remember { mutableStateOf<ProjectSummary?>(null) }
     Column(
         Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
@@ -70,7 +78,10 @@ fun HomeScreen(
         } else {
             LazyColumn(Modifier.weight(1f).widthIn(max = 640.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
                 items(projects, key = { it.id }) { project ->
-                    ProjectRow(project, onOpen = { onOpen(project) }, onDelete = { deleting = project })
+                    ProjectRow(
+                        project, onOpen = { onOpen(project) },
+                        onRename = { renaming = project }, onCopy = { onCopy(project) }, onDelete = { deleting = project },
+                    )
                     HorizontalDivider(Modifier.padding(start = 92.dp), color = Palette.Line)
                 }
             }
@@ -80,6 +91,9 @@ fun HomeScreen(
             Modifier.widthIn(max = 600.dp).fillMaxWidth().padding(20.dp).heightIn(min = 52.dp).testTag("new project"),
             shape = MaterialTheme.shapes.medium,
         ) { Text(stringResource(R.string.new_project)) }
+    }
+    renaming?.let { project ->
+        RenameDialog(project.name, onDismiss = { renaming = null }) { onRename(project, it); renaming = null }
     }
     deleting?.let { project ->
         AlertDialog(
@@ -99,7 +113,29 @@ fun HomeScreen(
 }
 
 @Composable
-private fun ProjectRow(project: ProjectSummary, onOpen: () -> Unit, onDelete: () -> Unit) {
+private fun RenameDialog(name: String, onDismiss: () -> Unit, onRename: (String) -> Unit) {
+    var typed by rememberSaveable { mutableStateOf(name) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.padding(horizontal = 24.dp),
+        title = { Text(stringResource(R.string.rename)) },
+        text = {
+            OutlinedTextField(
+                typed, { typed = it }, Modifier.fillMaxWidth().testTag("new name"),
+                label = { Text(stringResource(R.string.name)) }, singleLine = true, shape = MaterialTheme.shapes.medium,
+            )
+        },
+        confirmButton = { TextButton({ onRename(typed.trim()) }, enabled = typed.isNotBlank()) { Text(stringResource(R.string.save)) } },
+        dismissButton = { TextButton(onDismiss) { Text(stringResource(R.string.cancel)) } },
+        containerColor = Palette.Raised,
+        shape = MaterialTheme.shapes.large,
+        // Of a width of its own. Robolectric never comes to rest with a text field in the usual one.
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    )
+}
+
+@Composable
+private fun ProjectRow(project: ProjectSummary, onOpen: () -> Unit, onRename: () -> Unit, onCopy: () -> Unit, onDelete: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -117,8 +153,14 @@ private fun ProjectRow(project: ProjectSummary, onOpen: () -> Unit, onDelete: ()
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
-        IconButton(onDelete) {
-            Icon(Icons.Trash, stringResource(R.string.delete_project, project.name), tint = Palette.Dim)
+        Box {
+            var open by remember { mutableStateOf(false) }
+            IconButton({ open = true }) { Icon(Icons.More, stringResource(R.string.project_menu, project.name), tint = Palette.Dim) }
+            DropdownMenu(open, onDismissRequest = { open = false }, containerColor = Palette.Raised) {
+                for ((text, action) in listOf(R.string.rename to onRename, R.string.copy to onCopy, R.string.delete to onDelete)) {
+                    DropdownMenuItem(text = { Text(stringResource(text)) }, onClick = { open = false; action() })
+                }
+            }
         }
     }
 }

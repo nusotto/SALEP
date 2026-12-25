@@ -18,12 +18,12 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import app.salep.editor.core.Asset
 import app.salep.editor.core.Command
-import app.salep.editor.core.EditorSession
 import app.salep.editor.core.FrameRate
 import app.salep.editor.core.Kind
 import app.salep.editor.core.TrackFlag
 import app.salep.editor.core.Transition
 import app.salep.editor.core.TransitionKind
+import app.salep.editor.freeSession
 import app.salep.editor.ui.editor.EditorScreen
 import app.salep.editor.ui.editor.EditorViewModel
 import app.salep.editor.ui.theme.SalepTheme
@@ -43,15 +43,9 @@ import org.robolectric.annotation.Config
 class TransitionScreenTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
-    /** Tells where it was asked to play, and is at the end of it at once. */
-    private class Glimpse : StillEngine() {
-        val played = mutableListOf<Long>()
-        override fun play() { played += frame }
-    }
-
     private val rate = FrameRate(30, 1)
     private val engine = Glimpse()
-    private val session = EditorSession.create("Deneme", 1920, 1080, rate)
+    private val session = freeSession("Deneme", 1920, 1080, rate)
     private lateinit var vm: EditorViewModel
 
     private val view get() = session.state.value
@@ -323,10 +317,10 @@ class TransitionScreenTest {
         show()
         compose.onNodeWithTag("clip ${clips[1]}").performClick()
         compose.runOnIdle { vm.seek(110) }
-        said("Bu klibin kesimine geçiş koy").performClick()
+        said("Bu klibin kesimine geçiş koy").performScrollTo().performClick()
         assertEquals(clips[2], vm.editedCut)
         compose.runOnIdle { vm.closeCut(); vm.select(clips[1]); vm.seek(70) }
-        said("Bu klibin kesimine geçiş koy").performClick()
+        said("Bu klibin kesimine geçiş koy").performScrollTo().performClick()
         assertEquals(clips[1], vm.editedCut)
     }
 

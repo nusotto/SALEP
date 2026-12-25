@@ -13,8 +13,11 @@ pub fn fps(n: u32) -> FrameRate {
     FrameRate::new(n, 1).unwrap()
 }
 
+/// With a free timeline; the magnet has tests of its own.
 pub fn project(rate: FrameRate) -> Project {
-    Project::new("test", Composition::new(1920, 1080, rate).unwrap())
+    let mut p = Project::new("test", Composition::new(1920, 1080, rate).unwrap());
+    p.magnet = false;
+    p
 }
 
 pub fn style(text: &str) -> TextStyle {
@@ -26,12 +29,18 @@ pub fn style(text: &str) -> TextStyle {
         bold: false,
         italic: false,
         align: Align::Center,
+        font: String::new(),
+        outline: 0,
+        outline_color: 0,
+        shadow: 0,
     }
 }
 
 impl Project {
     pub fn run(&mut self, c: Command) -> Result<Option<u32>, EditError> {
-        apply(self, c)
+        let (next, id) = apply(self, c)?;
+        *self = next;
+        Ok(id)
     }
 
     pub fn add_track(&mut self, kind: Kind) -> u32 {
@@ -45,7 +54,7 @@ impl Project {
     }
 
     pub fn put(&mut self, asset: u32, track: u32, at: i64) -> u32 {
-        self.run(Command::InsertMedia { asset, track: Some(track), at }).unwrap().unwrap()
+        self.run(Command::InsertMedia { asset, track: Some(track), at, over: false }).unwrap().unwrap()
     }
 
     /// First sample of project frame `f`, the way the UI would send it.

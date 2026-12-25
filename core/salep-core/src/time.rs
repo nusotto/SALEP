@@ -78,6 +78,12 @@ impl FrameRate {
         self.frame_to(f, 1_000_000)
     }
 
+    /// The same for a moment inside a frame, counted in thousandths of frames.
+    pub fn thousandths_to_us(self, t: i64) -> i64 {
+        let us = t as i128 * 1000 * self.den as i128;
+        us.div_euclid(self.num as i128) as i64
+    }
+
     pub fn frame_to_ns(self, f: i64) -> i64 {
         self.frame_to(f, 1_000_000_000)
     }
@@ -178,6 +184,10 @@ mod tests {
         assert_eq!(rate(24_000, 1001).frame_to_sample(24_000), 1001 * SAMPLE_RATE);
         assert_eq!(rate(30, 1).frame_to_us(1), 33_333);
         assert_eq!(ntsc.frame_to_ns(30_000), 1_001_000_000_000);
+        assert_eq!(ntsc.thousandths_to_us(1500), 50_050);
+        for f in [0, 1, 7, 29_999, 1_078_921] {
+            assert_eq!(ntsc.thousandths_to_us(f * 1000), ntsc.frame_to_us(f));
+        }
     }
 
     #[test]

@@ -68,11 +68,11 @@ impl Stage {
 }
 
 pub fn quad(x: f32, y: f32, w: f32, h: f32) -> Quad {
-    Quad { x, y, w, h }
+    Quad { x, y, w, h, turn: 0.0 }
 }
 
 pub fn item(texture: glow::Texture, quad: Quad) -> DrawItem {
-    DrawItem { quad, texture, external: false, uv: uv_for((0, 0, 1, 1), (1, 1), 0) }
+    DrawItem { quad, texture, external: false, uv: uv_for((0, 0, 1, 1), (1, 1), 0), opacity: 1.0 }
 }
 
 pub fn one(texture: glow::Texture, quad: Quad) -> Picture {

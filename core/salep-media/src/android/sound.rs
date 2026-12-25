@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use salep_core::mix::SoundSource;
 use salep_core::model::Project;
+use salep_core::peaks;
 use salep_core::plan::{segments, Segment};
 use salep_core::resample::Resampler;
 use salep_core::time::SAMPLE_RATE;
@@ -137,6 +138,13 @@ impl Reader {
         codec.release(index, false)?;
         Ok(true)
     }
+}
+
+/// How loud a file is in `steps` steps of [`peaks::STEP`] samples from step `from` on.
+pub fn loudness(file: OwnedFd, from: i64, steps: usize) -> Result<Vec<u8>> {
+    let mut samples = vec![0.0; steps * peaks::STEP as usize * 2];
+    Reader::open(file)?.read(from * peaks::STEP, &mut samples)?;
+    Ok(peaks::peaks(&samples))
 }
 
 /// What a project sounds like, and where its files are.

@@ -135,11 +135,72 @@ data class TextStyle(
     val bold: Boolean = false,
     val italic: Boolean = false,
     val align: Align = Align.Center,
+    /** The name of a built-in font; anything else is the device's own. */
+    val font: String = "",
+    /** How thick a line runs around the letters, in thousandths of their height. */
+    val outline: Int = 0,
+    val outlineColor: Long = 0,
+    /** None with an alpha of zero. */
+    val shadow: Long = 0,
 )
 
-/** Centre and scale on the canvas, in thousandths. */
+/** Centre, scale and opacity in thousandths; [rotation] is clockwise, in tenths of a degree. */
 @Serializable
-data class Placement(val x: Int = 500, val y: Int = 500, val scale: Int = 1000)
+data class Placement(
+    val x: Int = 500,
+    val y: Int = 500,
+    val scale: Int = 1000,
+    val rotation: Int = 0,
+    val opacity: Int = 1000,
+)
+
+/** Part of the canvas, in its pixels. It is turned around its middle, clockwise by [turn] degrees. */
+data class CanvasBox(val left: Float, val top: Float, val width: Float, val height: Float, val turn: Float)
+
+/** [volume] is in thousandths of how loud the file is, the fades in samples of the timeline. */
+@Serializable
+data class Sound(val volume: Int = 1000, val fadeIn: Long = 0, val fadeOut: Long = 0)
+
+/** What is cut off each side of the upright picture, in thousandths. */
+@Serializable
+data class Crop(val left: Int = 0, val top: Int = 0, val right: Int = 0, val bottom: Int = 0)
+
+/** The ways for a clip to come or go. Directions say where it moves, and so does size. */
+@Serializable
+enum class MoveKind {
+    @SerialName("fade") Fade,
+    @SerialName("rise") Rise,
+    @SerialName("drop") Drop,
+    @SerialName("slideLeft") SlideLeft,
+    @SerialName("slideRight") SlideRight,
+    @SerialName("grow") Grow,
+    @SerialName("shrink") Shrink,
+    @SerialName("spin") Spin,
+    @SerialName("pop") Pop,
+    @SerialName("type") Type,
+}
+
+/** What a clip can do over and over while it is there. */
+@Serializable
+enum class CycleKind {
+    @SerialName("pulse") Pulse,
+    @SerialName("swing") Swing,
+    @SerialName("shake") Shake,
+    @SerialName("float") Float,
+    @SerialName("blink") Blink,
+    @SerialName("turn") Turn,
+}
+
+/** [len] is in frames. */
+@Serializable
+data class Move(val kind: MoveKind, val len: Long)
+
+/** One round takes [len] frames and begins [from] frames into it. */
+@Serializable
+data class Cycle(val kind: CycleKind, val len: Long, val from: Long = 0)
+
+@Serializable
+data class Motion(val enter: Move? = null, val leave: Move? = null, val cycle: Cycle? = null)
 
 @Serializable
 data class Asset(
@@ -152,7 +213,11 @@ data class Asset(
     val height: Int = 0,
     val rotation: Int = 0,
     val hasAudio: Boolean = false,
-)
+) {
+    /** Width and height as it is to be seen. */
+    val upright: Pair<Int, Int>
+        get() = (width.coerceAtLeast(1) to height.coerceAtLeast(1)).let { if (rotation % 180 == 90) it.second to it.first else it }
+}
 
 @Serializable
 data class Composition(val width: Int, val height: Int, val rate: FrameRate)
@@ -164,6 +229,10 @@ sealed interface Command {
 
     @Serializable @SerialName("setQuantize")
     data class SetQuantize(val on: Boolean) : Command
+
+    /** Whether the main track closes its gaps and takes the other clips along. */
+    @Serializable @SerialName("setMagnet")
+    data class SetMagnet(val on: Boolean) : Command
 
     @Serializable @SerialName("addTrack")
     data class AddTrack(val kind: Kind) : Command
@@ -180,8 +249,9 @@ sealed interface Command {
     @Serializable @SerialName("addAsset")
     data class AddAsset(val asset: Asset) : Command
 
+    /** With [over] pictures go on a layer above the main track instead of on it. */
     @Serializable @SerialName("insertMedia")
-    data class InsertMedia(val asset: Int, val track: Int?, val at: Long) : Command
+    data class InsertMedia(val asset: Int, val track: Int?, val at: Long, val over: Boolean = false) : Command
 
     @Serializable @SerialName("insertText")
     data class InsertText(val style: TextStyle, val track: Int?, val at: Long) : Command
@@ -207,8 +277,40 @@ sealed interface Command {
     @Serializable @SerialName("setText")
     data class SetText(val clip: Int, val style: TextStyle) : Command
 
+    /** Once the clip has keys, this makes or changes the one at [at]. */
     @Serializable @SerialName("setPlacement")
-    data class SetPlacement(val clip: Int, val placement: Placement) : Command
+    data class SetPlacement(val clip: Int, val placement: Placement, val at: Long) : Command
+
+    /** Holds on to where the clip is at [at], or lets go of that again. */
+    @Serializable @SerialName("setKey")
+    data class SetKey(val clip: Int, val at: Long, val on: Boolean) : Command
+
+    @Serializable @SerialName("setMotion")
+    data class SetMotion(val clip: Int, val motion: Motion) : Command
+
+    @Serializable @SerialName("setCrop")
+    data class SetCrop(val clip: Int, val crop: Crop) : Command
+
+    @Serializable @SerialName("setMirror")
+    data class SetMirror(val clip: Int, val on: Boolean) : Command
+
+    @Serializable @SerialName("setSound")
+    data class SetSound(val clip: Int, val sound: Sound) : Command
+
+    /** Puts the sound of a video on a track for sound and leaves the video silent. */
+    @Serializable @SerialName("detachSound")
+    data class DetachSound(val clip: Int) : Command
+
+    /** [speed] is in thousandths. */
+    @Serializable @SerialName("setSpeed")
+    data class SetSpeed(val clip: Int, val speed: Int) : Command
+
+    /** Puts a still of the picture at [at] in between. */
+    @Serializable @SerialName("freeze")
+    data class Freeze(val clip: Int, val at: Long) : Command
+
+    @Serializable @SerialName("duplicate")
+    data class Duplicate(val clip: Int) : Command
 
     /** How the picture passes over to [clip] from the one before; null for a plain cut. */
     @Serializable @SerialName("setTransition")
@@ -226,6 +328,7 @@ data class ProjectView(
     val height: Int,
     val rate: FrameRate,
     val quantize: Boolean,
+    val magnet: Boolean,
     val canUndo: Boolean,
     val canRedo: Boolean,
     val durationFrames: Long,
@@ -249,6 +352,10 @@ data class ProjectView(
     fun asset(id: Int?): Asset? = assets.find { it.id == id }
 
     fun kindOf(clip: ClipView): Kind = asset(clip.asset)?.kind ?: Kind.Text
+
+    /** Whether the clip can be heard at all, however loud it is set. Stills are silent. */
+    fun hasSound(clip: ClipView): Boolean =
+        clip.speed > 0 && asset(clip.asset).let { it != null && (it.kind == Kind.Audio || it.kind == Kind.Video && it.hasAudio) }
 }
 
 @Serializable
@@ -260,6 +367,8 @@ data class TrackView(
     val locked: Boolean,
     val muted: Boolean,
     val subframe: Boolean,
+    /** Holds its clips together while the magnet is on. */
+    val main: Boolean,
     val sampleAccurate: Boolean,
     val clips: List<ClipView>,
 )
@@ -272,9 +381,22 @@ data class ClipView(
     val asset: Int? = null,
     val style: TextStyle? = null,
     val placement: Placement,
+    /** Samples on the timeline at which the clip is held to a place. */
+    val keys: List<Long> = emptyList(),
+    val motion: Motion = Motion(),
+    val crop: Crop = Crop(),
+    val mirror: Boolean = false,
+    val sound: Sound = Sound(),
+    /** In thousandths; a still picture of a video has 0. */
+    val speed: Int = 1000,
+    /** Where in its file it begins. */
+    val sourceUs: Long = 0,
     /** The cut to the clip before, if the two touch and are to be seen. */
     val cut: CutView? = null,
-)
+) {
+    /** The moment of its file that is to be seen at [sample] of the timeline. */
+    fun sourceUsAt(sample: Long): Long = (sourceUs + (sample - startSample) * speed * 1000 / SAMPLE_RATE).coerceAtLeast(0)
+}
 
 /** A transition can last up to [longest] frames here. */
 @Serializable

@@ -10,13 +10,14 @@ use glow::HasContext;
 use ndk_sys::AHardwareBuffer;
 use salep_core::model::{Content, Project, TextStyle};
 use salep_core::plan::{fit, layers, place, upcoming, Arrival, Drawn, Layer, LayerSource};
+use salep_core::pose::Pose;
 use salep_core::transition::TransitionKind;
 
 use super::still;
 use super::sys::log;
 use super::video::{Image, VideoDecoder};
 use super::window::Window;
-use crate::compositor::{uv_for, Compositor, Crop, DrawItem, Passing, Picture, EXTERNAL, WHOLE};
+use crate::compositor::{cut, uv_for, Compositor, Crop, DrawItem, Passing, Picture, EXTERNAL, WHOLE};
 use crate::egl::{Gpu, Screen};
 use crate::{Error, Host, Pixels, Result};
 
@@ -89,7 +90,8 @@ struct Video {
 #[derive(PartialEq)]
 enum Subject {
     Picture(u32),
-    Text(TextStyle, u32),
+    /// The canvas it is for, how much finer than that, and after how many letters it breaks off.
+    Text(TextStyle, (u32, u32), u32, Option<u32>),
 }
 
 enum Texture {
@@ -112,6 +114,8 @@ pub struct Scene {
     stills: Vec<Still>,
     /// Counts drawn frames, to tell what has not been needed for longest.
     now: u64,
+    /// How many pixels of the screen lie on one of the canvas.
+    zoom: f32,
     /// What went wrong with a clip that should be in the picture.
     trouble: Option<Error>,
     bridge: Bridge,
@@ -127,6 +131,7 @@ impl Scene {
             videos: Vec::new(),
             stills: Vec::new(),
             now: 0,
+            zoom: 1.0,
             trouble: None,
             bridge: Bridge::new(&gpu)?,
             compositor: Compositor::new(gpu.gl().clone())?,
@@ -170,6 +175,7 @@ impl Scene {
     pub fn draw(&mut self, p: &Project, frame: i64, viewport: (u32, u32)) {
         self.now += 1;
         let canvas = p.composition.size();
+        self.zoom = viewport.0 as f32 / canvas.0 as f32;
         let tracks = layers(p, frame);
         let on_screen: Vec<u32> = tracks.iter().flat_map(Drawn::layers).map(|l| l.clip).collect();
         let mut pictures = Vec::new();
@@ -225,8 +231,8 @@ impl Scene {
                     self.still(p, Subject::Picture(asset));
                 }
                 LayerSource::Text(style) => {
-                    let scale = text_scale(layer.placement.scale);
-                    self.still(p, Subject::Text(style, scale));
+                    let subject = text(style, p.composition.size(), &layer.pose, self.zoom);
+                    self.still(p, subject);
                 }
             }
         }
@@ -241,7 +247,7 @@ impl Scene {
             matches!(s.texture, Texture::Failed)
                 || match &s.subject {
                     Subject::Picture(asset) => !uses(*asset),
-                    Subject::Text(text, _) => {
+                    Subject::Text(text, ..) => {
                         !clips().any(|c| matches!(&c.content, Content::Text { style } if style == text))
                     }
                 }
@@ -261,6 +267,8 @@ impl Scene {
         canvas: (u32, u32),
         on_screen: &[u32],
     ) -> Option<DrawItem> {
+        let Layer { pose, crop, mirror, .. } = *layer;
+        let opacity = pose.opacity;
         match &layer.source {
             LayerSource::Video { asset, target_us } => {
                 let i = self.video(p, *asset, layer.clip, *target_us, on_screen)?;
@@ -273,27 +281,24 @@ impl Scene {
                 let (l, t, r, b) = shown.crop;
                 let size = ((r - l) as u32, (b - t) as u32);
                 Some(DrawItem {
-                    quad: fit(canvas, size, decoder.rotation, layer.placement),
+                    quad: fit(canvas, size, decoder.rotation, crop, pose),
                     texture: v.texture,
                     external: true,
-                    uv: uv_for(shown.crop, shown.buffer, decoder.rotation),
+                    uv: cut(uv_for(shown.crop, shown.buffer, decoder.rotation), crop, mirror),
+                    opacity,
                 })
             }
             LayerSource::Image { asset } => {
                 let (texture, size, _) = self.finished(p, Subject::Picture(*asset))?;
-                Some(DrawItem {
-                    quad: fit(canvas, size, 0, layer.placement),
-                    texture,
-                    external: false,
-                    uv: WHOLE,
-                })
+                let quad = fit(canvas, size, 0, crop, pose);
+                Some(DrawItem { quad, texture, external: false, uv: cut(WHOLE, crop, mirror), opacity })
             }
             LayerSource::Text(style) => {
-                let scale = text_scale(layer.placement.scale);
-                let (texture, size, detail) = self.finished(p, Subject::Text(style.clone(), scale))?;
+                let subject = text(style.clone(), canvas, &pose, self.zoom);
+                let (texture, size, detail) = self.finished(p, subject)?;
                 // The extra detail does not make it any larger.
-                let quad = place(canvas, size, layer.placement).shrink(detail);
-                Some(DrawItem { quad, texture, external: false, uv: WHOLE })
+                let quad = place(canvas, size, pose).shrink(detail);
+                Some(DrawItem { quad, texture, external: false, uv: WHOLE, opacity })
             }
         }
     }
@@ -463,7 +468,8 @@ impl Scene {
                     still::decode(&file, limit)
                 }))
             }
-            Subject::Text(style, scale) => match host.text(style, canvas, *scale) {
+            Subject::Text(style, canvas, scale, letters) => match host.text(style, *canvas, *scale, *letters)
+            {
                 Some(text) => self.upload(Ok(text.pixels), text.detail),
                 None => Texture::Failed,
             },
@@ -516,13 +522,15 @@ impl Drop for Scene {
     }
 }
 
-/// How much finer text is drawn when it is shown enlarged.
-fn text_scale(permille: i32) -> u32 {
-    match permille {
-        ..=1000 => 1,
-        1001..=2000 => 2,
+/// What to draw of a title: finer when it is shown enlarged, and only as far as it is written.
+fn text(style: TextStyle, canvas: (u32, u32), pose: &Pose, zoom: f32) -> Subject {
+    let finer = match pose.scale * zoom {
+        ..=1000.0 => 1,
+        ..=2000.0 => 2,
         _ => 4,
-    }
+    };
+    let letters = pose.written.map(|part| (part * style.text.chars().count() as f32).round() as u32);
+    Subject::Text(style, canvas, finer, letters)
 }
 
 fn in_background<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Loading<T> {

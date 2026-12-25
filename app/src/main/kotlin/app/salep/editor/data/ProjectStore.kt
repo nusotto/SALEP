@@ -7,6 +7,9 @@ import java.io.IOException
 import java.util.UUID
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 
 /** What a project list shows, read without opening the project. */
 data class ProjectSummary(
@@ -65,6 +68,25 @@ class ProjectStore(private val directory: File) {
             file.failWrite(stream)
             throw e
         }
+    }
+
+    /** Gives a project another name and leaves everything else as it is, its place in the list included. */
+    fun rename(id: String, name: String) {
+        val changed = file(id).lastModified()
+        write(id, named(read(id), name))
+        file(id).setLastModified(changed)
+    }
+
+    /** Returns the id of the copy. */
+    fun copy(id: String, name: String): String = newId().also { write(it, named(read(id), name)) }
+
+    /** A saved project under another name. What this version does not know of stays in it. */
+    private fun named(text: String, name: String): String = try {
+        val root = json.parseToJsonElement(text).jsonObject
+        val project = root.getValue("project").jsonObject
+        JsonObject(root + ("project" to JsonObject(project + ("name" to JsonPrimitive(name))))).toString()
+    } catch (e: RuntimeException) {
+        throw IOException("Not a project", e)
     }
 
     fun delete(id: String) = AtomicFile(file(id)).delete()

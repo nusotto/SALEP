@@ -3,9 +3,10 @@
 use serde::Serialize;
 
 use crate::history::Editor;
-use crate::model::{Asset, Content, Kind, Placement, Project, TextStyle, Track};
+use crate::model::{Asset, Content, Crop, Kind, Placement, Project, Sound, TextStyle, Track};
 use crate::plan::segments;
-use crate::time::FrameRate;
+use crate::pose::Motion;
+use crate::time::{FrameRate, SAMPLE_RATE};
 use crate::transition::{max_len, TransitionKind};
 
 #[derive(Serialize)]
@@ -16,6 +17,7 @@ struct View<'a> {
     height: u32,
     rate: FrameRate,
     quantize: bool,
+    magnet: bool,
     can_undo: bool,
     can_redo: bool,
     duration_frames: i64,
@@ -35,6 +37,8 @@ struct TrackView<'a> {
     locked: bool,
     muted: bool,
     subframe: bool,
+    /// Holds its clips together while the magnet is on.
+    main: bool,
     /// Clips on this track currently move and trim by samples instead of frames.
     sample_accurate: bool,
     clips: Vec<ClipView<'a>>,
@@ -49,6 +53,15 @@ struct ClipView<'a> {
     asset: Option<u32>,
     style: Option<&'a TextStyle>,
     placement: Placement,
+    /// Where its keys are, without those that are trimmed away.
+    keys: Vec<i64>,
+    motion: Motion,
+    crop: Crop,
+    mirror: bool,
+    sound: Sound,
+    speed: u32,
+    /// Where in its source it begins.
+    source_us: i64,
     /// The cut to the clip before, where a transition can go.
     cut: Option<CutView>,
 }
@@ -93,6 +106,7 @@ pub fn view(editor: &Editor) -> String {
         locked: t.locked,
         muted: t.muted,
         subframe: t.subframe,
+        main: Some(t.id) == p.main,
         sample_accurate: p.sample_accurate(t),
         clips: t
             .clips
@@ -110,6 +124,21 @@ pub fn view(editor: &Editor) -> String {
                     asset,
                     style,
                     placement: c.placement,
+                    keys: c
+                        .keys
+                        .iter()
+                        .filter(|k| (0..c.len).contains(&k.at))
+                        .map(|k| p.to_sample(t, c.start + k.at))
+                        .collect(),
+                    motion: c.motion,
+                    crop: c.crop,
+                    mirror: c.mirror,
+                    sound: c.sound,
+                    source_us: match t.kind {
+                        Kind::Audio => c.position(0) * 1000 / SAMPLE_RATE,
+                        _ => p.rate().thousandths_to_us(c.position(0)),
+                    },
+                    speed: c.speed,
                     cut: cut_view(p, t, i),
                 }
             })
@@ -121,6 +150,7 @@ pub fn view(editor: &Editor) -> String {
         height: p.composition.height(),
         rate: p.rate(),
         quantize: p.quantize,
+        magnet: p.magnet,
         can_undo: editor.can_undo(),
         can_redo: editor.can_redo(),
         duration_frames: p.duration_frames(),
@@ -146,7 +176,7 @@ mod tests {
         let asset = Asset { kind: Kind::Video, duration_us: 2_000_000, ..Asset::default() };
         let asset = run(&mut e, AddAsset { asset });
         let at = ntsc().frame_to_sample(5);
-        let clip = run(&mut e, InsertMedia { asset, track: None, at });
+        let clip = run(&mut e, InsertMedia { asset, track: None, at, over: false });
         run(&mut e, InsertText { style: style("a"), track: None, at });
         let v: serde_json::Value = serde_json::from_str(&view(&e)).unwrap();
         assert_eq!(v["durationFrames"], 95);
@@ -156,6 +186,7 @@ mod tests {
         assert_eq!((c["id"].as_u64(), c["startSample"].as_i64()), (Some(clip as u64), Some(8008)));
         assert_eq!(c["endSample"], ntsc().frame_to_sample(5 + 59));
         assert_eq!(c["asset"], asset);
+        assert_eq!(c["speed"], 1000);
         assert_eq!(v["tracks"][1]["clips"][0]["style"]["text"], "a");
     }
 
@@ -213,12 +244,12 @@ mod tests {
         run(&mut e, InsertText { style: style("a"), track: None, at: 0 });
         let mute = Asset { kind: Kind::Video, duration_us: 1_000_000, ..Asset::default() };
         let mute = run(&mut e, AddAsset { asset: mute });
-        run(&mut e, InsertMedia { asset: mute, track: None, at: 0 });
+        run(&mut e, InsertMedia { asset: mute, track: None, at: 0, over: false });
         assert!(!has_sound(&e));
         let song = Asset { kind: Kind::Audio, duration_us: 1_000_000, ..Asset::default() };
         let song = run(&mut e, AddAsset { asset: song });
         assert!(!has_sound(&e), "a file that no clip uses is not heard");
-        let clip = run(&mut e, InsertMedia { asset: song, track: None, at: 0 });
+        let clip = run(&mut e, InsertMedia { asset: song, track: None, at: 0, over: false });
         assert!(has_sound(&e));
         let track = e.project().track_of(clip);
         e.apply(SetTrack { track, flag: crate::edit::TrackFlag::Muted, on: true }, false).unwrap();
@@ -230,8 +261,59 @@ mod tests {
         let mut p = project(fps(30));
         let a = p.add_asset(Kind::Audio, 1_010_000); // 30.3 frames
         p.run(SetQuantize { on: false }).unwrap();
-        p.run(InsertMedia { asset: a, track: None, at: 0 }).unwrap();
+        p.run(InsertMedia { asset: a, track: None, at: 0, over: false }).unwrap();
         assert_eq!(p.duration_frames(), 31);
+    }
+
+    #[test]
+    fn keys_that_are_trimmed_away_are_not_shown() {
+        let mut p = project(ntsc());
+        let clip = p.run(InsertText { style: style("a"), track: None, at: 0 }).unwrap().unwrap();
+        for f in [0, 20, 60, 80] {
+            p.run(SetKey { clip, at: p.at(f), on: true }).unwrap();
+        }
+        p.run(TrimStart { clip, at: p.at(10) }).unwrap();
+        p.run(TrimEnd { clip, at: p.at(80) }).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&view(&Editor::new(p.clone()))).unwrap();
+        assert_eq!(v["tracks"][0]["clips"][0]["keys"], serde_json::json!([p.at(20), p.at(60)]));
+    }
+
+    #[test]
+    fn the_view_tells_what_of_the_source_a_clip_shows() {
+        let mut p = project(fps(30));
+        let v = p.add_asset(Kind::Video, 10_000_000);
+        let clip = p.run(InsertMedia { asset: v, track: None, at: 0, over: false }).unwrap().unwrap();
+        let begins = |p: &Project| {
+            let v: serde_json::Value = serde_json::from_str(&view(&Editor::new(p.clone()))).unwrap();
+            let clips = v["tracks"][0]["clips"].as_array().unwrap().clone();
+            clips.iter().map(|c| c["sourceUs"].as_i64().unwrap()).collect::<Vec<_>>()
+        };
+        p.run(TrimStart { clip, at: p.at(60) }).unwrap();
+        assert_eq!(begins(&p), [2_000_000]);
+        p.run(SetSpeed { clip, speed: 2000 }).unwrap();
+        p.run(Split { clip, at: p.at(90) }).unwrap();
+        p.run(Freeze { clip, at: p.at(75) }).unwrap();
+        assert_eq!(begins(&p), [2_000_000, 3_000_000, 3_000_000, 4_000_000]);
+        let a = p.add_asset(Kind::Audio, 10_000_000);
+        let sound = p.run(InsertMedia { asset: a, track: None, at: 0, over: false }).unwrap().unwrap();
+        p.run(MoveTrack { track: p.track_of(sound), to: 0 }).unwrap();
+        p.run(TrimStart { clip: sound, at: 48_000 }).unwrap();
+        assert_eq!(begins(&p), [1_000_000]);
+    }
+
+    #[test]
+    fn the_main_track_is_marked() {
+        let mut p = project(fps(30));
+        let (below, _) = (p.add_track(Kind::Video), p.add_track(Kind::Video));
+        let marks = |p: &Project| {
+            let v: serde_json::Value = serde_json::from_str(&view(&Editor::new(p.clone()))).unwrap();
+            let mains: Vec<_> = v["tracks"].as_array().unwrap().iter().map(|t| t["main"].clone()).collect();
+            (v["magnet"].clone(), mains)
+        };
+        assert_eq!(marks(&p), (false.into(), vec![false.into(), false.into()]));
+        p.run(SetMagnet { on: true }).unwrap();
+        assert_eq!(marks(&p), (true.into(), vec![true.into(), false.into()]));
+        assert_eq!(p.main, Some(below));
     }
 
     #[test]

@@ -3,6 +3,7 @@ package app.salep.editor.ui.editor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -52,7 +53,7 @@ import kotlin.math.roundToInt
 
 /** Reorders, names and switches a track. The rest of its options open from the name. */
 @Composable
-fun TrackHeader(vm: EditorViewModel, track: TrackView, row: Int, rowCount: Int, modifier: Modifier = Modifier) {
+fun TrackHeader(vm: EditorViewModel, track: TrackView, holds: Boolean, row: Int, rowCount: Int, modifier: Modifier = Modifier) {
     val label = track.label()
     val color = Palette.of(track.kind)
     Row(
@@ -64,7 +65,7 @@ fun TrackHeader(vm: EditorViewModel, track: TrackView, row: Int, rowCount: Int, 
     ) {
         Column(Modifier.width(40.dp).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
             Handle(vm, track, label, row, rowCount, Modifier.weight(1f))
-            Name(vm, track, label, Modifier.weight(1f))
+            Name(vm, track, label, holds, Modifier.weight(1f))
         }
         if (track.kind == Kind.Audio) {
             Switch(vm, track, TrackFlag.Muted, stringResource(R.string.track_muted, label))
@@ -105,16 +106,19 @@ private fun Handle(vm: EditorViewModel, track: TrackView, label: String, row: In
 }
 
 @Composable
-private fun Name(vm: EditorViewModel, track: TrackView, label: String, modifier: Modifier) {
+private fun Name(vm: EditorViewModel, track: TrackView, label: String, holds: Boolean, modifier: Modifier) {
     var open by remember { mutableStateOf(false) }
-    val description = stringResource(R.string.track_options, label)
+    val description = stringResource(if (holds) R.string.track_options_main else R.string.track_options, label)
     Box(
         modifier.fillMaxWidth().testTag("track ${track.id}")
             .clickable(role = Role.Button) { open = true }
             .semantics(mergeDescendants = true) { contentDescription = description },
         contentAlignment = Alignment.TopCenter,
     ) {
-        Text(label, style = MaterialTheme.typography.labelMedium)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(label, style = MaterialTheme.typography.labelMedium)
+            if (holds) Icon(Icons.Magnet, null, Modifier.size(12.dp), tint = Palette.Dim)
+        }
         DropdownMenu(open, onDismissRequest = { open = false }, containerColor = Palette.Raised) {
             @Composable
             fun option(text: Int, flag: TrackFlag, on: Boolean, enabled: Boolean = true) = DropdownMenuItem(
