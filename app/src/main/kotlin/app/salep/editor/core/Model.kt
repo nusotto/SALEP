@@ -147,6 +147,10 @@ data class Placement(
     val opacity: Int = 1000,
 )
 
+/** [volume] is in thousandths of how loud the file is, the fades in samples of the timeline. */
+@Serializable
+data class Sound(val volume: Int = 1000, val fadeIn: Long = 0, val fadeOut: Long = 0)
+
 /** What is cut off each side of the upright picture, in thousandths. */
 @Serializable
 data class Crop(val left: Int = 0, val top: Int = 0, val right: Int = 0, val bottom: Int = 0)
@@ -276,6 +280,13 @@ sealed interface Command {
     @Serializable @SerialName("setMirror")
     data class SetMirror(val clip: Int, val on: Boolean) : Command
 
+    @Serializable @SerialName("setSound")
+    data class SetSound(val clip: Int, val sound: Sound) : Command
+
+    /** Puts the sound of a video on a track for sound and leaves the video silent. */
+    @Serializable @SerialName("detachSound")
+    data class DetachSound(val clip: Int) : Command
+
     /** [speed] is in thousandths. */
     @Serializable @SerialName("setSpeed")
     data class SetSpeed(val clip: Int, val speed: Int) : Command
@@ -357,6 +368,7 @@ data class ClipView(
     val motion: Motion = Motion(),
     val crop: Crop = Crop(),
     val mirror: Boolean = false,
+    val sound: Sound = Sound(),
     /** In thousandths; a still picture of a video has 0. */
     val speed: Int = 1000,
     /** The cut to the clip before, if the two touch and are to be seen. */

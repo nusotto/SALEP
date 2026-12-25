@@ -9,10 +9,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::composition::Composition;
 use crate::magnet::{self, nearest_cut, Ties};
-use crate::model::{Asset, Clip, Content, Crop, Kind, Placement, Project, TextStyle, Track};
+use crate::model::{Asset, Clip, Content, Crop, Kind, Placement, Project, Sound, TextStyle, Track};
 use crate::place::nearest_gap;
 use crate::pose::Motion;
 use crate::retime;
+use crate::sound;
 use crate::time::{FrameRate, SAMPLE_RATE};
 use crate::transition::Transition;
 
@@ -123,6 +124,14 @@ pub enum Command {
     SetMirror {
         clip: u32,
         on: bool,
+    },
+    SetSound {
+        clip: u32,
+        sound: Sound,
+    },
+    /// Puts the sound of a video on a track for sound and leaves the video silent.
+    DetachSound {
+        clip: u32,
     },
     /// In thousandths: 500 is slow motion, half as fast.
     SetSpeed {
@@ -354,6 +363,8 @@ fn change(p: &mut Project, ties: &mut Ties, command: Command) -> Result<Option<u
             open_media(p, clip)?.mirror = on;
             Ok(Some(clip))
         }
+        SetSound { clip, sound } => sound::set(p, clip, sound),
+        DetachSound { clip } => sound::detach(p, clip),
         SetSpeed { clip, speed } => retime::set_speed(p, ties, clip, speed),
         Freeze { clip, at } => retime::freeze(p, ties, clip, at),
         Duplicate { clip } => {
@@ -585,7 +596,7 @@ fn fits(p: &Project, track: &Track, clip: &Clip, at: i64) -> bool {
 }
 
 /// The uppermost track of a kind with room at `at`, or else a new one.
-fn free_track(p: &mut Project, kind: Kind, clip: &Clip, at: i64) -> Result<usize> {
+pub(crate) fn free_track(p: &mut Project, kind: Kind, clip: &Clip, at: i64) -> Result<usize> {
     let free = |track: &Track| {
         track.kind == kind && !track.locked && Some(track.id) != p.main && fits(p, track, clip, at)
     };
@@ -599,7 +610,7 @@ fn free_track(p: &mut Project, kind: Kind, clip: &Clip, at: i64) -> Result<usize
 }
 
 /// Puts a new clip on a track, as near to `at` as there is room.
-fn place(p: &mut Project, t: usize, clip: Clip, at: i64) -> Result<u32> {
+pub(crate) fn place(p: &mut Project, t: usize, clip: Clip, at: i64) -> Result<u32> {
     let track = &p.tracks[t];
     let want = Grid::of(p, track).nearest(p.rate(), at);
     if p.main_track() == Some(t) {
@@ -790,11 +801,13 @@ pub(crate) fn split(p: &mut Project, ties: &mut Ties, left: u32, at: i64) -> Res
     let mut right = Clip { start: at, len: clip.len - cut, transition: None, ..clip.clone() };
     p.skip(&mut right, cut);
     right.motion.enter = None;
+    right.sound.fade_in = 0;
     let id = p.new_id();
     right.id = id;
     let clips = &mut p.tracks[t].clips;
     clips[c].len = cut;
     clips[c].motion.leave = None;
+    clips[c].sound.fade_out = 0;
     clips.insert(c + 1, right);
     ties.split(left, id);
     Ok(id)
@@ -1100,6 +1113,8 @@ mod tests {
             SetSpeed { clip: c, speed: 500 },
             Freeze { clip: c, at: p.at(5) },
             Duplicate { clip: c },
+            SetSound { clip: c, sound: Sound::default() },
+            DetachSound { clip: c },
         ] {
             assert_eq!(p.run(command.clone()), Err(EditError::Locked), "{command:?}");
             assert_eq!(p, before);
@@ -1476,7 +1491,7 @@ mod tests {
                 let asset = media[roll(media.len() as i64) as usize];
                 let transition = Transition { kind: TransitionKind::ALL[roll(32) as usize], len: roll(100) };
                 let transition = (roll(4) > 0).then_some(transition);
-                let command = match roll(30) {
+                let command = match roll(33) {
                     0 | 1 => InsertMedia { asset, track: None, at, over: roll(2) == 0 },
                     2 => InsertMedia { asset, track: Some(track), at, over: false },
                     3 => InsertText { style: style("t"), track: None, at },
@@ -1501,6 +1516,11 @@ mod tests {
                         at,
                     },
                     29 => SetMotion { clip, motion: some_motion(roll(100), roll(200)) },
+                    30 | 31 => {
+                        let sound = Sound { volume: roll(2500) as u16, fade_in: roll(90_000), fade_out: at };
+                        SetSound { clip, sound }
+                    }
+                    32 => DetachSound { clip },
                     25 if roll(9) == 0 => RemoveTrack { track },
                     _ => MoveTrack { track, to: roll(5) as usize },
                 };

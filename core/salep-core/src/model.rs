@@ -77,6 +77,8 @@ pub struct Clip {
     /// Left and right change places.
     #[serde(default, skip_serializing_if = "is_default")]
     pub mirror: bool,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub sound: Sound,
     /// How the picture passes over from the clip before, which this one then has to touch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition: Option<Transition>,
@@ -98,6 +100,7 @@ impl Clip {
             motion: Motion::default(),
             crop: Crop::default(),
             mirror: false,
+            sound: Sound::default(),
             transition: None,
         }
     }
@@ -232,6 +235,31 @@ impl Crop {
     pub fn rest(self) -> (f32, f32) {
         let rest = |a: u16, b: u16| 1.0 - (a + b) as f32 / 1000.0;
         (rest(self.left, self.right), rest(self.top, self.bottom))
+    }
+}
+
+/// How a clip sounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Sound {
+    /// In thousandths of how loud the file is.
+    pub volume: u16,
+    /// How long it takes to come up and to die away, in samples of the timeline.
+    pub fade_in: i64,
+    pub fade_out: i64,
+}
+
+impl Default for Sound {
+    fn default() -> Self {
+        Self { volume: 1000, fade_in: 0, fade_out: 0 }
+    }
+}
+
+impl Sound {
+    /// The nearest that may be asked for.
+    pub fn held(self) -> Self {
+        let fade = |len: i64| len.clamp(0, 10 * SAMPLE_RATE);
+        Self { volume: self.volume.min(2000), fade_in: fade(self.fade_in), fade_out: fade(self.fade_out) }
     }
 }
 
@@ -396,6 +424,9 @@ impl Project {
                 };
                 if !inside {
                     return Err("clip outside its source");
+                }
+                if clip.sound != clip.sound.held() {
+                    return Err("sound out of range");
                 }
                 if clip.crop != clip.crop.held() {
                     return Err("nothing left of a picture");

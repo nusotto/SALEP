@@ -63,7 +63,7 @@ pub fn load(text: &str) -> Result<Project, LoadError> {
 mod tests {
     use super::*;
     use crate::edit::Command::*;
-    use crate::model::{Crop, Kind, Placement, Project, TextStyle};
+    use crate::model::{Crop, Kind, Placement, Project, Sound, TextStyle};
     use crate::testkit::*;
     use crate::time::SAMPLE_RATE;
     use crate::transition::{Transition, TransitionKind};
@@ -140,6 +140,8 @@ mod tests {
             p.run(SetKey { clip: film, at: p.at(f), on: true }).unwrap();
             p.run(SetPlacement { clip: film, placement, at: p.at(f) }).unwrap();
         }
+        let sound = Sound { volume: 1500, fade_in: 480, fade_out: 0 };
+        p.run(SetSound { clip: film, sound }).unwrap();
         let styled =
             TextStyle { font: "lobster".into(), outline: 60, outline_color: 1, shadow: 2, ..style("a") };
         p.run(SetText { clip: title, style: styled }).unwrap();
@@ -155,6 +157,8 @@ mod tests {
         damaged("\"len\":40", "\"len\":0");
         damaged("\"from\":3", "\"from\":40");
         damaged("\"at\":30", "\"at\":0");
+        damaged("\"volume\":1500", "\"volume\":3000");
+        damaged("\"fadeIn\":480", "\"fadeIn\":-1");
         damaged("\"right\":30", "\"right\":990");
     }
 

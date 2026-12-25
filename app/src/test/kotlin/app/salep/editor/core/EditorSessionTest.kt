@@ -123,6 +123,14 @@ class EditorSessionTest {
         val clip = s.apply(Command.InsertMedia(s.apply(Command.AddAsset(video()))!!, null, 0))!!
         s.apply(Command.SetSpeed(clip, 2000))
         assertEquals(2000 to 30 * 1600L, s.state.value.clip(clip)!!.let { it.speed to it.endSample })
+        val sound = Sound(500, 4800, 9600)
+        s.apply(Command.SetSound(clip, sound))
+        assertEquals(sound, s.state.value.clip(clip)!!.sound)
+        val detached = s.apply(Command.DetachSound(clip))!!
+        assertEquals(Sound(volume = 0), s.state.value.clip(clip)!!.sound)
+        assertEquals(sound, s.state.value.clip(detached)!!.sound)
+        assertEquals(Kind.Audio, s.state.value.trackOf(detached)!!.kind)
+        s.apply(Command.DeleteClip(detached))
         val still = s.apply(Command.Freeze(clip, s.rate.frameToSample(10)))!!
         assertEquals(0, s.state.value.clip(still)!!.speed)
         val copy = s.apply(Command.Duplicate(clip))!!

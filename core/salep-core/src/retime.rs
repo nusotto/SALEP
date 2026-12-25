@@ -5,7 +5,7 @@
 
 use crate::edit::{make_way, open_clip, sound_end, split, track_end, EditError, Grid, Result, STILL_SAMPLES};
 use crate::magnet::Ties;
-use crate::model::{Clip, Content, Kind, Project};
+use crate::model::{Clip, Content, Kind, Project, Sound};
 use crate::pose::Motion;
 
 /// Speeds are in thousandths.
@@ -109,6 +109,7 @@ pub(crate) fn freeze(p: &mut Project, ties: &mut Ties, id: u32, at: i64) -> Resu
         placement: clip.placement_at(frame - clip.start),
         keys: Vec::new(),
         motion: Motion::default(),
+        sound: Sound::default(),
         start: frame,
         len: p.rate().sample_to_frame_round(STILL_SAMPLES),
         source_in: clip.position(frame - clip.start) / 1000,

@@ -173,7 +173,14 @@ pub struct Segment {
     pub asset: u32,
     pub start: i64,
     pub len: i64,
+    /// Where in the source it sets out.
     pub source_in: i64,
+    /// How much of the source goes by, in thousandths.
+    pub speed: u32,
+    /// How long it has run from there where it begins. Always 0 at normal speed.
+    pub lead: i64,
+    /// In thousandths.
+    pub volume: u16,
     /// How long it takes to come up, and to die away before its end.
     pub fade_in: i64,
     pub fade_out: i64,
@@ -182,6 +189,27 @@ pub struct Segment {
 impl Segment {
     pub fn end(&self) -> i64 {
         self.start + self.len
+    }
+
+    /// Which source sample is due `k` samples after the start.
+    pub fn source_at(&self, k: i64) -> i64 {
+        self.source_in + ((self.lead + k) * self.speed as i64).div_euclid(1000)
+    }
+
+    /// How long `source` samples last.
+    fn lasting(&self, source: i64) -> i64 {
+        (source.max(0) * 1000).div_euclid(self.speed as i64)
+    }
+
+    /// Begins `by` samples earlier.
+    fn reach_back(&mut self, by: i64) {
+        self.start -= by;
+        self.len += by;
+        if self.speed == NORMAL_SPEED {
+            self.source_in -= by;
+        } else {
+            self.lead -= by;
+        }
     }
 }
 
@@ -195,10 +223,11 @@ pub fn segments(p: &Project) -> Vec<Segment> {
         let mut previous = None;
         for (i, clip) in track.clips.iter().enumerate() {
             let mut before = previous.and_then(|at: usize| all.get_mut(at));
-            let mut segment = sound_of(p, track, clip);
+            let mut segment = sound_of(p, track, clip).filter(|s| s.volume > 0);
             if let (Some(last), Some(next)) = (&mut before, &segment) {
                 if continues(last, next) {
                     last.len += next.len;
+                    last.fade_out = next.fade_out;
                     continue;
                 }
             }
@@ -206,16 +235,15 @@ pub fn segments(p: &Project) -> Vec<Segment> {
                 let cut = p.to_sample(track, clip.start);
                 let (from, to) = (p.to_sample(track, passage.start), p.to_sample(track, passage.end));
                 if let Some(last) = before {
-                    let more = sound_len(p, last.asset) - last.source_in - last.len;
-                    last.len += more.clamp(0, to - cut);
-                    last.fade_out = last.end() - from;
+                    let more = last.lasting(sound_len(p, last.asset) - last.source_at(last.len));
+                    let more = more.min(to - cut);
+                    last.len += more;
+                    last.fade_out = longer(last.fade_out, more, last.end() - from);
                 }
                 if let Some(next) = &mut segment {
-                    let more = next.source_in.clamp(0, cut - from);
-                    next.start -= more;
-                    next.source_in -= more;
-                    next.len += more;
-                    next.fade_in = to - next.start;
+                    let more = next.lasting(next.source_at(0)).min(cut - from);
+                    next.reach_back(more);
+                    next.fade_in = longer(next.fade_in, more, to - next.start);
                 }
             }
             previous = segment.map(|segment| {
@@ -227,30 +255,62 @@ pub fn segments(p: &Project) -> Vec<Segment> {
     all
 }
 
+/// A fade of its own goes on into what a transition adds to a clip. The longer one counts.
+fn longer(own: i64, more: i64, passage: i64) -> i64 {
+    if own > 0 {
+        passage.max(own + more)
+    } else {
+        passage
+    }
+}
+
 /// How much sound a file has, in samples.
 fn sound_len(p: &Project, asset: u32) -> i64 {
     p.asset(asset).map_or(0, |a| (a.duration_us as i128 * SAMPLE_RATE as i128 / 1_000_000) as i64)
 }
 
 fn continues(a: &Segment, b: &Segment) -> bool {
-    a.asset == b.asset && a.end() == b.start && a.source_in + a.len == b.source_in
+    let goes_on = if a.speed == NORMAL_SPEED {
+        a.source_in + a.len == b.source_in
+    } else {
+        a.source_in == b.source_in && a.lead + a.len == b.lead
+    };
+    (a.asset, a.speed, a.volume, a.end(), a.fade_out, 0)
+        == (b.asset, b.speed, b.volume, b.start, 0, b.fade_in)
+        && goes_on
 }
 
-fn sound_of(p: &Project, track: &Track, clip: &Clip) -> Option<Segment> {
+/// What of a clip is heard, unless it is silent by nature.
+pub(crate) fn sound_of(p: &Project, track: &Track, clip: &Clip) -> Option<Segment> {
     let Content::Media { asset: id } = clip.content else { return None };
-    if clip.speed != NORMAL_SPEED {
+    let Clip { speed, sound, .. } = *clip;
+    let asset = p.asset(id)?;
+    if speed == 0 {
         return None;
     }
-    let asset = p.asset(id)?;
     let (start, end) = (p.to_sample(track, clip.start), p.to_sample(track, clip.end()));
-    let source_in = match asset.kind {
-        Kind::Audio => clip.source_in,
-        // Measured from where the source would begin on the timeline, so that the pieces of a
-        // split clip agree on every sample.
-        Kind::Video if asset.has_audio => start - p.rate().frame_to_sample(clip.start - clip.source_in),
+    let normal = speed == NORMAL_SPEED;
+    let (source_in, lead) = match asset.kind {
+        Kind::Audio => (clip.source_in, clip.run),
+        // Measured from where the source would begin on the timeline, or the clip if it had never
+        // been cut, so that the pieces of a split clip agree on every sample.
+        Kind::Video if asset.has_audio && normal => {
+            (start - p.rate().frame_to_sample(clip.start - clip.source_in), 0)
+        }
+        Kind::Video if asset.has_audio => {
+            let set_out = p.rate().frame_to_sample(clip.start - clip.run);
+            (p.rate().frame_to_sample(clip.source_in), start - set_out)
+        }
         _ => return None,
     };
-    Some(Segment { clip: clip.id, asset: id, start, len: end - start, source_in, fade_in: 0, fade_out: 0 })
+    let len = end - start;
+    let (mut fade_in, mut fade_out) = (sound.fade_in, sound.fade_out);
+    if fade_in + fade_out > len {
+        fade_in = len * fade_in / (fade_in + fade_out);
+        fade_out = len - fade_in;
+    }
+    let volume = sound.volume;
+    Some(Segment { clip: clip.id, asset: id, start, len, source_in, speed, lead, volume, fade_in, fade_out })
 }
 
 #[cfg(test)]

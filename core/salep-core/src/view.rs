@@ -3,7 +3,7 @@
 use serde::Serialize;
 
 use crate::history::Editor;
-use crate::model::{Asset, Content, Crop, Kind, Placement, Project, TextStyle, Track};
+use crate::model::{Asset, Content, Crop, Kind, Placement, Project, Sound, TextStyle, Track};
 use crate::plan::segments;
 use crate::pose::Motion;
 use crate::time::FrameRate;
@@ -58,6 +58,7 @@ struct ClipView<'a> {
     motion: Motion,
     crop: Crop,
     mirror: bool,
+    sound: Sound,
     speed: u32,
     /// The cut to the clip before, where a transition can go.
     cut: Option<CutView>,
@@ -130,6 +131,7 @@ pub fn view(editor: &Editor) -> String {
                     motion: c.motion,
                     crop: c.crop,
                     mirror: c.mirror,
+                    sound: c.sound,
                     speed: c.speed,
                     cut: cut_view(p, t, i),
                 }
