@@ -27,8 +27,8 @@ internal object NativeMedia {
     external fun probe(fd: Int, picture: Boolean): String
 
     /**
-     * How loud a file is, up to 255, in steps of a hundredth of a second: [steps] of them, or as
-     * many as there are, beginning with step [from]. Takes over [fd].
+     * How loud a file is, up to 255, in steps of a hundredth of a second: [steps] of them,
+     * beginning with step [from]. After its end it is silent. Takes over [fd].
      */
     external fun loudness(fd: Int, from: Long, steps: Int): ByteArray
 

@@ -87,6 +87,8 @@ impl Drop for Format {
 /// Reads the compressed samples of a file.
 pub struct Extractor {
     ptr: NonNull<ndk::AMediaExtractor>,
+    /// MP3 files know only roughly where a moment is, and the system does not say how roughly.
+    vague: Cell<bool>,
     _file: OwnedFd,
 }
 
@@ -99,7 +101,7 @@ impl Extractor {
             return Err(Error::new("the file is empty or cannot be measured"));
         }
         let ptr = NonNull::new(unsafe { ndk::AMediaExtractor_new() }).ok_or(Error::new("no extractor"))?;
-        let extractor = Self { ptr, _file: file };
+        let extractor = Self { ptr, vague: Cell::new(false), _file: file };
         let fd = extractor._file.as_raw_fd();
         check("open", unsafe { ndk::AMediaExtractor_setDataSourceFd(ptr.as_ptr(), fd, 0, stat.st_size) })?;
         Ok(extractor)
@@ -121,7 +123,9 @@ impl Extractor {
             .position(|t| t.mime().starts_with(kind))
             .ok_or_else(|| Error(format!("no {kind} track")))?;
         check("select", unsafe { ndk::AMediaExtractor_selectTrack(self.ptr.as_ptr(), index) })?;
-        Ok(tracks.swap_remove(index))
+        let format = tracks.swap_remove(index);
+        self.vague.set(format.mime() == "audio/mpeg");
+        Ok(format)
     }
 
     /// The time of the packet that comes next, which may be negative.
@@ -129,9 +133,27 @@ impl Extractor {
         unsafe { ndk::AMediaExtractor_getSampleTime(self.ptr.as_ptr()) }
     }
 
+    /// Goes to the last place before `us` that can be decoded on its own, or a little before that.
     fn seek(&self, us: i64) -> Result<()> {
-        let mode = ndk::SeekMode::AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC;
-        check("seek", unsafe { ndk::AMediaExtractor_seekTo(self.ptr.as_ptr(), us, mode) })
+        const LONGEST_PACKET_US: i64 = 72_000;
+        let ptr = self.ptr.as_ptr();
+        let jump = |us| {
+            let mode = ndk::SeekMode::AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC;
+            check("seek", unsafe { ndk::AMediaExtractor_seekTo(ptr, us, mode) })
+        };
+        if !self.vague.get() {
+            return jump(us);
+        }
+        // Only the times of packets that were counted from the start are right.
+        if !(0..=us).contains(&self.time()) {
+            jump(0)?;
+        }
+        while (0..=us - LONGEST_PACKET_US).contains(&self.time()) {
+            if !unsafe { ndk::AMediaExtractor_advance(ptr) } {
+                break;
+            }
+        }
+        Ok(())
     }
 }
 

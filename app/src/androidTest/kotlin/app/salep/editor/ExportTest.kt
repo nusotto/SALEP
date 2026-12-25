@@ -172,6 +172,20 @@ class ExportTest {
     }
 
     @Test
+    fun soundThatIsCutOffInFrontStaysInItsPlace() {
+        for (name in listOf("click.mp3", "click.flac")) {
+            val p = project(320, 180, FrameRate(30, 1))
+            val clip = p.put(name, 0)
+            p.apply(Command.TrimStart(clip, p.rate.frameToSample(12)))
+            // There has to be something to see as well.
+            val text = p.apply(Command.InsertText(TextStyle("Salep"), null, 0))!!
+            p.apply(Command.TrimEnd(text, p.rate.frameToSample(30)))
+            val onset = loudness(p.export()).first { (_, level) -> level > 3_000 }.first
+            assertEquals("the click in $name", 500_000, onset, 1_500)
+        }
+    }
+
+    @Test
     fun detachedSoundStaysAndCanBeMoved() {
         val p = project(320, 180, FrameRate(30, 1))
         val video = p.put("counter.mp4", 0)
