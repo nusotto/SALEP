@@ -72,8 +72,10 @@ class PreviewTest {
     @After
     fun release() {
         main { engine.release() }
+        // The last picture may still be looked at.
+        thread.quitSafely()
+        thread.join()
         screen.close()
-        thread.quit()
     }
 
     @Test
@@ -125,6 +127,24 @@ class PreviewTest {
         for ((file, number) in listOf(7 to 40, 0 to 12, 3 to 74, 4 to 0)) {
             scrub(List(40) { 80 * finger.nextLong(8) + finger.nextLong(75) }, 80L * file + number, number)
         }
+    }
+
+    /** As when the phone is locked while the finger is still on the timeline. */
+    @Test
+    fun theScreenMayGoWhileTheEngineIsBusy() {
+        val p = project(320, 180, FrameRate(25, 1))
+        p.put("counter.mp4", 0)
+        show(p)
+        for (frame in listOf(70L, 5, 62, 13, 41)) {
+            main {
+                engine.seek(frame)
+                engine.setSurface(null, 0, 0)
+                engine.setSurface(screen.surface, WIDTH, HEIGHT)
+            }
+        }
+        waitFor("the last place") { picture.get()?.number() == 41 }
+        // The project is closed on the way to the next one.
+        main { engine.seek(74) }
     }
 
     @Test

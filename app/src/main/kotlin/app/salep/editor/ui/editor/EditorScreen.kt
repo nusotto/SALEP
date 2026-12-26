@@ -54,6 +54,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -65,6 +66,7 @@ import app.salep.editor.core.ProjectView
 import app.salep.editor.ui.label
 import app.salep.editor.ui.theme.Icons
 import app.salep.editor.ui.theme.Palette
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 @Composable
@@ -147,11 +149,13 @@ private fun TopBar(name: String, canExport: Boolean, onBack: () -> Unit, onExpor
 
 @Composable
 private fun Preview(vm: EditorViewModel, view: ProjectView, modifier: Modifier) {
+    val largest = remember { Largest() }
     Box(modifier.fillMaxWidth().background(Palette.Well), contentAlignment = Alignment.Center) {
         BoxWithConstraints(contentAlignment = Alignment.Center) {
             val ratio = view.width / view.height.toFloat()
             AndroidExternalSurface(
                 Modifier.aspectRatio(ratio, matchHeightConstraintsFirst = maxWidth / maxHeight > ratio),
+                surfaceSize = largest.of(IntSize(constraints.maxWidth, constraints.maxHeight), ratio),
             ) {
                 onSurface { surface, width, height ->
                     vm.setSurface(surface, width, height)
@@ -161,6 +165,26 @@ private fun Preview(vm: EditorViewModel, view: ProjectView, modifier: Modifier) 
             }
         }
         PreviewFrame(vm, view)
+    }
+}
+
+/**
+ * How large the engine draws a film: as large as there has ever been room for it. When the keyboard takes some of that,
+ * the system shows the picture smaller, and the window need not be opened again for every step the keyboard makes.
+ */
+internal class Largest {
+    private var ratio = 0f
+    private var size = IntSize.Zero
+
+    fun of(room: IntSize, ratio: Float): IntSize {
+        val now = if (room.width > room.height * ratio) {
+            IntSize((room.height * ratio).roundToInt(), room.height)
+        } else {
+            IntSize(room.width, (room.width / ratio).roundToInt())
+        }
+        if (ratio != this.ratio || now.width > size.width || now.height > size.height) size = now
+        this.ratio = ratio
+        return size
     }
 }
 

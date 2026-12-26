@@ -7,11 +7,13 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.IntSize
 import app.salep.editor.core.Command
 import app.salep.editor.core.Kind
 import app.salep.editor.core.Sound
 import app.salep.editor.core.TextStyle
 import app.salep.editor.ui.editor.EditorViewModel
+import app.salep.editor.ui.editor.Largest
 import app.salep.editor.ui.editor.Overview
 import app.salep.editor.ui.editor.Panel
 import app.salep.editor.ui.theme.SalepTheme
@@ -225,6 +227,18 @@ class SmoothnessTest : EditorBench() {
         assertEquals(emptyList<Long>(), library.stills)
         repeat(3) { pass(150) }
         assertTrue("${library.stills}", library.stills.isNotEmpty())
+    }
+
+    /** Or the engine would open its window again for every step of the keyboard. */
+    @Test
+    fun `the keyboard does not change the size of the picture`() {
+        val largest = Largest()
+        val film = 16 / 9f
+        assertEquals(IntSize(1080, 608), largest.of(IntSize(1080, 900), film))
+        assertEquals(IntSize(1080, 608), largest.of(IntSize(1080, 300), film))
+        // More room than ever, and a film of another shape.
+        assertEquals(IntSize(1600, 900), largest.of(IntSize(2200, 900), film))
+        assertEquals(IntSize(506, 900), largest.of(IntSize(1080, 900), 9 / 16f))
     }
 
     @Test
