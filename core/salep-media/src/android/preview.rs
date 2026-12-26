@@ -15,6 +15,7 @@ use super::speaker::Speaker;
 use super::sys::log;
 use super::window::Window;
 use crate::egl::Screen;
+use crate::slow::Slow;
 use crate::state::State;
 use crate::Host;
 
@@ -132,6 +133,7 @@ struct Engine {
     /// Something changed that the frame number does not tell.
     stale: bool,
     resting: bool,
+    slow: Slow,
 }
 
 impl Engine {
@@ -148,6 +150,7 @@ impl Engine {
             frame: 0,
             stale: false,
             resting: false,
+            slow: Slow::default(),
         }
     }
 
@@ -333,6 +336,12 @@ impl Engine {
         }
         // Whatever comes in between, this picture is still to be finished if the place stays.
         self.stale = cut_short.get();
+        let took = began.elapsed();
+        if self.slow.worth_telling(took, Instant::now()) {
+            let playing = if self.speaker.is_some() { " while playing" } else { "" };
+            let unfinished = if self.stale { ", and it is not finished" } else { "" };
+            log(&format!("frame {frame} took {} ms{playing}{unfinished}", took.as_millis()));
+        }
         if !self.stale {
             self.scene.look_ahead(project, frame, self.speaker.is_some());
         }

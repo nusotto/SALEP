@@ -12,6 +12,7 @@ pub mod leaving;
 pub mod loss;
 pub mod quality;
 pub mod ring;
+pub mod slow;
 pub mod stale;
 pub mod state;
 mod things;
