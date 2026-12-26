@@ -38,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -320,11 +321,15 @@ private fun Lane(
 ) {
     val timeline = vm.timeline
     val margin = with(LocalDensity.current) { LaneMargin.roundToPx() }
-    val cuts = remember(track) { track.clips.indices.filter { track.clips[it].cut != null } }
+    // Read once, for what is built has to be what is placed. It is ready before it comes into sight.
+    val near = remember(track, margin) { derivedStateOf { timeline.inSight(track.clips, beyond = 2 * margin) } }.value
+    // A transition reaches into the clip before its cut.
+    val cuts = near.flatMap { listOf(it, it + 1) }.distinct().filter { track.clips.getOrNull(it)?.cut != null }
     Layout(
         contents = listOf(
             {
-                track.clips.forEach { clip ->
+                for (i in near) {
+                    val clip = track.clips[i]
                     key(clip.id) { Clip(vm, rate, assets.find { it.id == clip.asset }, track.id, track.locked, clip, goTo) }
                 }
             },
@@ -341,7 +346,7 @@ private fun Lane(
         val high = width + margin.toLong()
         layout(width, constraints.maxHeight) {
             clips.forEachIndexed { i, measurable ->
-                val clip = track.clips[i]
+                val clip = track.clips[near[i]]
                 val left = timeline.x(timeline.start(clip)).coerceIn(low, high).toInt()
                 val right = timeline.x(timeline.end(clip)).coerceIn(low, high).toInt()
                 measurable.measure(Constraints.fixed((right - left).coerceAtLeast(1), constraints.maxHeight)).place(left, 0)
