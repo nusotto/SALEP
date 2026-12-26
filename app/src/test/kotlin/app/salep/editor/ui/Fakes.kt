@@ -39,3 +39,10 @@ internal class Shelf(
     override suspend fun isMissing(asset: Asset) = asset.uri in gone
     override suspend fun nameOf(uri: Uri) = uri.toString()
 }
+
+/** A list that counts how often something is taken out of it, to tell whether the screen is drawn anew. */
+internal class Watched<T>(private val list: List<T>) : AbstractList<T>() {
+    var looks = 0
+    override val size get() = list.size
+    override fun get(index: Int) = list[index].also { looks++ }
+}

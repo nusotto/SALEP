@@ -101,7 +101,7 @@ class EditorViewModel(
     private var saveJob: Job? = null
 
     /** Counts the changes. Those up to [written] are on the disk. */
-    private var changes = 0
+    private var changes by mutableIntStateOf(0)
     @Volatile private var written = 0
 
     /** Held by whoever writes. */
@@ -589,6 +589,8 @@ class EditorViewModel(
 
     /** What [clip] covers of the canvas at the playhead, or null if it is not to be seen there. */
     fun boxOf(clip: ClipView): CanvasBox? {
+        // Read for whoever shows this: a key that only gets another place leaves the view as it was.
+        changes
         val at = timeline.originSample
         if (view.trackOf(clip.id)?.visible != true || at !in clip.startSample until clip.endSample) return null
         val (width, height) = clip.style?.let { measureText(it, view.width, view.height) } ?: (0 to 0)
@@ -639,7 +641,11 @@ class EditorViewModel(
     }
 
     /** Where [clip] was put for the moment at the playhead. */
-    fun placementOf(clip: ClipView): Placement = session.placementAt(clip.id, timeline.originSample) ?: clip.placement
+    fun placementOf(clip: ClipView): Placement {
+        // As in [boxOf].
+        changes
+        return session.placementAt(clip.id, timeline.originSample) ?: clip.placement
+    }
 
     fun setPlacement(placement: Placement) = merge(Command.SetPlacement(selected, placement, timeline.originSample))
 

@@ -1,5 +1,7 @@
 package app.salep.editor.ui
 
+import android.graphics.RenderNode
+import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.hasText
@@ -7,6 +9,7 @@ import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
@@ -55,6 +58,14 @@ abstract class EditorBench(
         vm = EditorViewModel(session, engine, library, save)
         compose.setContent { SalepTheme { EditorScreen(vm, onBack = {}) } }
         compose.waitForIdle()
+    }
+
+    /** Draws the screen as a phone does: only what has changed since the last time is drawn anew. */
+    protected fun draw() = compose.runOnIdle {
+        val screen = (compose.onRoot().fetchSemanticsNode().root as ViewRootForTest).view
+        val node = RenderNode("screen").apply { setPosition(0, 0, screen.width, screen.height) }
+        screen.draw(node.beginRecording())
+        node.endRecording()
     }
 
     protected fun clip(id: Int) = compose.onNodeWithTag("clip $id")
