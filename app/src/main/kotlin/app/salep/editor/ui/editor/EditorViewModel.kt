@@ -120,6 +120,9 @@ class EditorViewModel(
 
     val selectedClip: ClipView? get() = view.clip(selected)
 
+    /** The tracks as the timeline has them, from top to bottom. */
+    val rows: List<TrackView> get() = view.tracks.asReversed()
+
     // --- Playback ---
 
     fun seek(frame: Long) {

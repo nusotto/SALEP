@@ -3,7 +3,9 @@ package app.salep.editor.core
 import app.salep.editor.freeSession
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -29,6 +31,31 @@ class EditorSessionTest {
         assertEquals(ntsc, view.rate)
         assertTrue(view.quantize)
         assertTrue(view.tracks.isEmpty())
+    }
+
+    @Test
+    fun `an edit keeps what it did not touch`() {
+        val s = session()
+        val asset = s.apply(Command.AddAsset(video()))!!
+        val clip = s.apply(Command.InsertMedia(asset, null, 0))!!
+        val next = s.apply(Command.InsertMedia(asset, s.state.value.trackOf(clip)!!.id, s.rate.frameToSample(60)))!!
+        val title = s.apply(Command.InsertText(style, null, 0))!!
+
+        fun touchesTheClipAlone(edit: () -> Unit) {
+            val before = s.state.value
+            edit()
+            val after = s.state.value
+            assertNotSame(before.clip(clip), after.clip(clip))
+            assertSame(before.clip(next), after.clip(next))
+            assertSame(before.trackOf(title), after.trackOf(title))
+            assertSame(before.assets, after.assets)
+        }
+        touchesTheClipAlone { s.apply(Command.SetSound(clip, Sound(volume = 500))) }
+        assertEquals(500, s.state.value.clip(clip)!!.sound.volume)
+        touchesTheClipAlone { s.undo() }
+        assertEquals(1000, s.state.value.clip(clip)!!.sound.volume)
+        touchesTheClipAlone { s.redo() }
+        assertEquals(500, s.state.value.clip(clip)!!.sound.volume)
     }
 
     @Test

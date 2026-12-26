@@ -19,16 +19,16 @@ class EditorSession private constructor(internal val handle: Long) : AutoCloseab
      */
     fun apply(command: Command, merge: Boolean = false): Int? {
         val id = NativeCore.apply(handle, CoreJson.encodeToString(Command.serializer(), command), merge)
-        view.value = read()
+        refresh()
         return id.takeIf { it >= 0 }?.toInt()
     }
 
     fun undo() {
-        if (NativeCore.undo(handle)) view.value = read()
+        if (NativeCore.undo(handle)) refresh()
     }
 
     fun redo() {
-        if (NativeCore.redo(handle)) view.value = read()
+        if (NativeCore.redo(handle)) refresh()
     }
 
     /** Where the clip would start if it were dropped at sample [at], or null if it may not be. */
@@ -62,6 +62,10 @@ class EditorSession private constructor(internal val handle: Long) : AutoCloseab
     fun save(): String = NativeCore.save(handle)
 
     override fun close() = NativeCore.destroy(handle)
+
+    private fun refresh() {
+        view.value = read().keeping(view.value)
+    }
 
     private fun read(): ProjectView = CoreJson.decodeFromString(NativeCore.view(handle))
 

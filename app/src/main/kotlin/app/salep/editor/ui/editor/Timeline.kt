@@ -81,7 +81,9 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import app.salep.editor.R
+import app.salep.editor.core.Asset
 import app.salep.editor.core.ClipView
+import app.salep.editor.core.FrameRate
 import app.salep.editor.core.Kind
 import app.salep.editor.core.ProjectView
 import app.salep.editor.core.TrackView
@@ -141,7 +143,7 @@ fun Timeline(vm: EditorViewModel, view: ProjectView, modifier: Modifier = Modifi
                 RulerSwitch(Icons.Grid, R.string.quantize, view.quantize, half.testTag("quantize"), vm::toggleQuantize)
             }
             Ruler(
-                timeline, view,
+                timeline, view.rate,
                 Modifier.weight(1f).fillMaxHeight().onSizeChanged { timeline.width = it.width }
                     .pointerInput(vm) { detectTapGestures { goTo(it.x) } },
             )
@@ -154,7 +156,9 @@ fun Timeline(vm: EditorViewModel, view: ProjectView, modifier: Modifier = Modifi
             Row(Modifier.fillMaxSize().onSizeChanged { timeline.rowsHeight = it.height }.verticalScroll(timeline.rows)) {
                 Column(Modifier.width(HeaderWidth)) {
                     rows.forEachIndexed { row, track ->
-                        key(track.id) { TrackHeader(vm, track, track.main && view.magnet, row, rows.size, Modifier.rowShift(timeline, row)) }
+                        key(track.id) {
+                            TrackHeader(vm, track, track.main && view.magnet, row, rows.size, remember(timeline, row) { rowShift(timeline, row) })
+                        }
                     }
                 }
                 Box(Modifier.weight(1f)) {
@@ -165,7 +169,7 @@ fun Timeline(vm: EditorViewModel, view: ProjectView, modifier: Modifier = Modifi
                         }.clipToBounds(),
                     ) {
                         rows.forEachIndexed { row, track ->
-                            key(track.id) { Lane(vm, view, rows, row, track, goTo, Modifier.rowShift(timeline, row)) }
+                            key(track.id) { Lane(vm, view.rate, view.assets, track, goTo, remember(timeline, row) { rowShift(timeline, row) }) }
                         }
                     }
                     LandingGhost(timeline, view, rows)
@@ -213,8 +217,11 @@ private fun RulerSwitch(icon: ImageVector, description: Int, on: Boolean, modifi
     ) { Icon(icon, null, Modifier.size(18.dp), tint = if (on) Palette.Ink else Palette.Dim) }
 }
 
-/** While a header is dragged, its row follows the finger and the rows it passes make room. */
-private fun Modifier.rowShift(timeline: TimelineState, row: Int) = graphicsLayer {
+/**
+ * While a header is dragged, its row follows the finger and the rows it passes make room. To be
+ * remembered: a new one looks like a change to whoever gets it.
+ */
+private fun rowShift(timeline: TimelineState, row: Int) = Modifier.graphicsLayer {
     val drag = timeline.trackDrag ?: return@graphicsLayer
     val height = TrackHeight.toPx()
     translationY = when (row) {
@@ -306,19 +313,23 @@ private fun EdgeScroll(vm: EditorViewModel) {
     }
 }
 
+/** This and what is in it take no more of the project than they show, so that other edits pass them by. */
 @Composable
 private fun Lane(
-    vm: EditorViewModel, view: ProjectView, rows: List<TrackView>, row: Int, track: TrackView,
-    goTo: (Float) -> Unit, modifier: Modifier,
+    vm: EditorViewModel, rate: FrameRate, assets: List<Asset>, track: TrackView, goTo: (Float) -> Unit, modifier: Modifier,
 ) {
     val timeline = vm.timeline
     val margin = with(LocalDensity.current) { LaneMargin.roundToPx() }
     val cuts = remember(track) { track.clips.indices.filter { track.clips[it].cut != null } }
     Layout(
         contents = listOf(
-            { track.clips.forEach { clip -> key(clip.id) { Clip(vm, view, rows, row, track, clip, goTo) } } },
+            {
+                track.clips.forEach { clip ->
+                    key(clip.id) { Clip(vm, rate, assets.find { it.id == clip.asset }, track.id, track.locked, clip, goTo) }
+                }
+            },
             { Spacer(Modifier.drawBehind { if (timeline.steady) cuts.forEach { passage(timeline, track.clips[it]) } }) },
-            { cuts.forEach { i -> key(track.clips[i].id) { CutButton(vm, view, track.clips[i]) } } },
+            { cuts.forEach { i -> key(track.clips[i].id) { CutButton(vm, rate, track.clips[i]) } } },
         ),
         modifier = modifier.fillMaxWidth().height(TrackHeight).background(Palette.Well)
             .drawBehind { drawLine(Palette.Line, Offset(0f, size.height), Offset(size.width, size.height)) }
@@ -362,9 +373,9 @@ private fun DrawScope.passage(timeline: TimelineState, clip: ClipView) {
 
 /** Sits on the cut between two clips and leads to its transitions. */
 @Composable
-private fun CutButton(vm: EditorViewModel, view: ProjectView, clip: ClipView) {
+private fun CutButton(vm: EditorViewModel, rate: FrameRate, clip: ClipView) {
     val kind = clip.cut?.transition?.kind
-    val time = view.rate.timecode(view.rate.sampleToFrame(clip.startSample))
+    val time = rate.timecode(rate.sampleToFrame(clip.startSample))
     val name =
         if (kind == null) stringResource(R.string.transition_add, time)
         else stringResource(R.string.transition_at, stringResource(kind.label), time)
@@ -383,14 +394,12 @@ private fun CutButton(vm: EditorViewModel, view: ProjectView, clip: ClipView) {
 
 @Composable
 private fun Clip(
-    vm: EditorViewModel, view: ProjectView, rows: List<TrackView>, row: Int, track: TrackView, clip: ClipView,
-    goTo: (Float) -> Unit,
+    vm: EditorViewModel, rate: FrameRate, asset: Asset?, track: Int, locked: Boolean, clip: ClipView, goTo: (Float) -> Unit,
 ) {
     val timeline = vm.timeline
     val haptics = LocalHapticFeedback.current
-    val kind = view.kindOf(clip)
+    val kind = asset?.kind ?: Kind.Text
     val isSelected = vm.selected == clip.id
-    val asset = view.asset(clip.asset)
     val name = asset?.name ?: clip.style?.text.orEmpty()
     val gone = asset != null && asset.id in vm.missing
     val pace = when (clip.speed) {
@@ -398,7 +407,6 @@ private fun Clip(
         0 -> stringResource(R.string.frozen) + " · "
         else -> speedLabel(clip.speed) + " · "
     }
-    val rate = view.rate
     val description = stringResource(
         R.string.clip_description,
         stringResource(kind.label) + " " + pace + name,
@@ -406,8 +414,6 @@ private fun Clip(
         rate.timecode(rate.sampleToFrame(clip.endSample)),
     )
     val current by rememberUpdatedState(clip)
-    val currentRows by rememberUpdatedState(rows)
-    val currentRow by rememberUpdatedState(row)
     val shape = RoundedCornerShape(4.dp)
     val margin = with(LocalDensity.current) { LaneMargin.roundToPx() }.toLong()
     val left = { timeline.x(timeline.start(current)).coerceAtLeast(-margin) }
@@ -433,15 +439,18 @@ private fun Clip(
                 var origin = 0L
                 var scrolled = 0
                 fun move() {
+                    val rows = vm.rows
+                    val row = rows.indexOfFirst { it.id == track }
+                    if (row < 0) return
                     val rise = dy + timeline.rows.value - scrolled
                     // Once it has gone up or down, coming back does not undo that.
                     if (timeline.fingerY != null || abs(dy) >= RowSlop.toPx()) {
-                        timeline.fingerY = currentRow * TrackHeight.toPx() + grabY - scrolled + dy
+                        timeline.fingerY = row * TrackHeight.toPx() + grabY - scrolled + dy
                     }
                     val leaves = timeline.fingerY != null && abs(rise) >= RowSlop.toPx()
                     val spot =
-                        if (leaves) spotAt(currentRows, currentRow, currentRow + (grabY + rise) / TrackHeight.toPx(), GapReach / TrackHeight)
-                        else Spot.On(currentRows[currentRow].id)
+                        if (leaves) spotAt(rows, row, row + (grabY + rise) / TrackHeight.toPx(), GapReach / TrackHeight)
+                        else Spot.On(track)
                     vm.drag(current, spot, from + timeline.samples(dx) + timeline.originSample - origin)
                 }
                 fun finish(commit: Boolean) {
@@ -507,7 +516,7 @@ private fun Clip(
                 )
             }
         }
-        if (isSelected && !track.locked) {
+        if (isSelected && !locked) {
             TrimHandle(vm, clip, end = false, Modifier.align(Alignment.CenterStart).testTag("trim start"))
             TrimHandle(vm, clip, end = true, Modifier.align(Alignment.CenterEnd).testTag("trim end"))
         }
@@ -639,12 +648,11 @@ internal fun rulerStep(framesPerSecond: Long, pxPerFrame: Float, minPx: Float): 
 }
 
 @Composable
-private fun Ruler(timeline: TimelineState, view: ProjectView, modifier: Modifier) {
+private fun Ruler(timeline: TimelineState, rate: FrameRate, modifier: Modifier) {
     val measurer: TextMeasurer = rememberTextMeasurer(cacheSize = 32)
     val style = MaterialTheme.typography.labelSmall.copy(color = Palette.Dim, fontFeatureSettings = Timecode.fontFeatureSettings)
     Box(
         modifier.testTag("ruler").clipToBounds().drawBehind {
-            val rate = view.rate
             val spp = timeline.samplesPerPx
             val half = size.width.toLong() / 2
             val first = rate.sampleToFrame((timeline.shownSample - half * spp).coerceAtLeast(0))
