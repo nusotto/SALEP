@@ -24,6 +24,15 @@ pub fn arrived<T>(loading: &Loading<T>) -> Option<Result<T>> {
     match loading.try_recv() {
         Ok(result) => Some(result),
         Err(TryRecvError::Empty) => None,
-        Err(TryRecvError::Disconnected) => Some(Err(Error::new("loading broke off"))),
+        Err(TryRecvError::Disconnected) => Some(broke_off()),
     }
+}
+
+/// Waits for what is loaded in the background.
+pub fn received<T>(loading: &Loading<T>) -> Result<T> {
+    loading.recv().unwrap_or_else(|_| broke_off())
+}
+
+fn broke_off<T>() -> Result<T> {
+    Err(Error::new("loading broke off"))
 }

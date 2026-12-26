@@ -164,6 +164,7 @@ fn mix(shared: &Shared, mut sounds: Sounds, from: i64, starter: &Thread) -> Soun
         shared.ring.write(&block);
         at += BLOCK as i64;
         starter.unpark();
+        sounds.look_ahead(at);
     }
     sounds
 }

@@ -133,10 +133,36 @@ class PreviewTest {
         val p = project(320, 180, FrameRate(30, 1))
         p.apply(Command.InsertText(TextStyle("Salep"), null, 0))
         show(p)
+        playAndCompare(3L..75)
+    }
+
+    /**
+     * The speaker is the clock, so if it has to wait for a sound the picture waits as well. There is no screen here:
+     * drawing takes an emulator so long that the sounds would have no time left.
+     */
+    @Test
+    fun aSoundThatSetsInDoesNotHoldThePicture() {
+        val p = project(320, 180, FrameRate(30, 1))
+        val title = p.apply(Command.InsertText(TextStyle("Salep"), null, 0))!!
+        p.apply(Command.TrimEnd(title, p.rate.frameToSample(300)))
+        // Each from a file of its own, and so short that it is the opening that takes long.
+        for (frame in listOf(75L, 135, 195, 255)) {
+            val sound = p.put("click.mp3", frame, copy = "click$frame.mp3")
+            p.apply(Command.TrimEnd(sound, p.rate.frameToSample(frame + 3)))
+        }
+        main {
+            engine = NativeEngine(context)
+            engine.setProject(p)
+        }
+        playAndCompare(30L..285)
+    }
+
+    /** Plays through these frames, at 30 a second, and compares their time with that of the system. */
+    private fun playAndCompare(frames: LongRange) {
         main { engine.play() }
-        waitFor("running") { main { engine.frame } > 2 }
+        waitFor("running") { main { engine.frame } >= frames.first }
         val (from, since) = main { engine.frame } to SystemClock.elapsedRealtime()
-        waitFor("nearly done") { main { engine.frame } >= 75 }
+        waitFor("nearly done") { main { engine.frame } >= frames.last }
         val (to, now) = main { engine.frame } to SystemClock.elapsedRealtime()
         val seconds = (to - from) / 30.0
         assertTrue("$seconds s of film took ${now - since} ms", (now - since) / 1000.0 in seconds - 0.25..seconds + 0.25)

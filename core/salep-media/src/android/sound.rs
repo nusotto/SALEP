@@ -7,12 +7,13 @@ use std::sync::Arc;
 use salep_core::mix::SoundSource;
 use salep_core::model::Project;
 use salep_core::peaks;
-use salep_core::plan::{segments, Segment};
+use salep_core::plan::{segments, starting, Segment};
 use salep_core::resample::Resampler;
 use salep_core::time::SAMPLE_RATE;
 
-use super::background::LEAVING;
+use super::background::{in_background, received, Loading, LEAVING};
 use super::sys::{log, Codec, Extractor, Feed};
+use crate::stale::spare;
 use crate::{Error, Host, Result};
 
 /// Decoders need a run-up before their output is right.
@@ -20,6 +21,9 @@ const RUN_UP_US: i64 = 100_000;
 /// Up to this far ahead it is quicker to decode on than to seek.
 const SKIP: i64 = SAMPLE_RATE / 2;
 const MAX_READERS: usize = 12;
+/// How long before it is heard a sound gets ready, in samples. Unlike that of a picture its decoder
+/// takes little room, so there is time enough for a slow device and for several at once.
+const LOOK_AHEAD: i64 = 2 * SAMPLE_RATE;
 
 struct Reader {
     feed: Feed,
@@ -56,34 +60,54 @@ impl Reader {
 
     /// Fills `out` from source sample `from`; beyond the end of the file there is silence.
     fn read(&mut self, from: i64, out: &mut [f32]) -> Result<()> {
-        if !self.at.is_some_and(|at| (at..=at + SKIP).contains(&from)) {
-            self.seek(from)?;
-        }
+        self.go_to(from)?;
         let mut filled = 0;
         while filled < out.len() {
-            if self.used == self.ready.len() {
-                if !self.decode()? {
-                    break;
-                }
-                continue;
-            }
-            let at = self.at.unwrap_or(0);
             let wanted = from + (filled / 2) as i64;
-            let available = ((self.ready.len() - self.used) / 2) as i64;
-            if at < wanted {
-                let skip = (wanted - at).min(available);
-                self.advance(skip);
-            } else if at > wanted {
+            if !self.find(wanted)? {
+                break;
+            }
+            let (room, late) = (out.len() - filled, self.at.map_or(0, |at| at - wanted));
+            if late > 0 {
                 // The file starts later than its own clock says.
-                filled += ((at - wanted) as usize * 2).min(out.len() - filled);
+                filled += (late as usize * 2).min(room);
             } else {
-                let count = (out.len() - filled).min(available as usize * 2);
+                let count = room.min(self.ready.len() - self.used);
                 out[filled..filled + count].copy_from_slice(&self.ready[self.used..self.used + count]);
                 filled += count;
                 self.advance((count / 2) as i64);
             }
         }
         Ok(())
+    }
+
+    /// Decodes what is needed to begin at source sample `from`, but takes nothing yet.
+    fn prime(&mut self, from: i64) -> Result<()> {
+        self.go_to(from)?;
+        self.find(from).map(|_| ())
+    }
+
+    fn go_to(&mut self, from: i64) -> Result<()> {
+        if self.at.is_some_and(|at| (at..=at + SKIP).contains(&from)) {
+            return Ok(());
+        }
+        self.seek(from)
+    }
+
+    /// Decodes until there is something from source sample `wanted` on, and passes over what comes
+    /// before it. Returns whether there is anything.
+    fn find(&mut self, wanted: i64) -> Result<bool> {
+        loop {
+            let available = ((self.ready.len() - self.used) / 2) as i64;
+            let early = (wanted - self.at.unwrap_or(0)).max(0);
+            self.advance(early.min(available));
+            if early < available {
+                return Ok(true);
+            }
+            if !self.decode()? {
+                return Ok(false);
+            }
+        }
     }
 
     fn advance(&mut self, samples: i64) {
@@ -160,19 +184,44 @@ impl Score {
     }
 }
 
+/// An open sound file, or one that is being opened.
+enum Source {
+    /// On its way in the background to where a sound sets in.
+    Coming(Loading<Reader>),
+    Ready(Reader),
+    /// The file cannot be read.
+    Silent,
+}
+
+impl Source {
+    /// Gets a reader and sends it to source sample `from`.
+    fn coming(get: impl FnOnce() -> Result<Reader> + Send + 'static, from: i64) -> Self {
+        Self::Coming(in_background(move || {
+            let mut reader = get()?;
+            reader.prime(from)?;
+            Ok(reader)
+        }))
+    }
+}
+
 struct Slot {
     asset: u32,
     clip: u32,
-    /// `None` when the file cannot be read, which then stays silent.
-    reader: Option<Reader>,
+    source: Source,
+    /// Which source sample it was sent to, if nobody has heard it since.
+    sent: Option<i64>,
     used: u64,
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        if let Some(reader) = self.reader.take() {
-            LEAVING.run(move || drop(reader));
-        }
+        let source = std::mem::replace(&mut self.source, Source::Silent);
+        LEAVING.run(move || {
+            if let Source::Coming(reader) = source {
+                // It has to come before it can go.
+                drop(reader.recv());
+            }
+        });
     }
 }
 
@@ -201,18 +250,78 @@ impl Sounds {
     }
 
     pub fn set_score(&mut self, score: Arc<Score>) {
-        self.slots.retain(|s| s.reader.is_some() && score.segments.iter().any(|g| g.asset == s.asset));
+        let used = |s: &Slot| score.segments.iter().any(|g| g.asset == s.asset);
+        self.slots.retain(|s| !matches!(s.source, Source::Silent) && used(s));
         self.score = score;
     }
 
-    fn report(&mut self, clip: u32, e: Error) {
-        log(&format!("sound of clip {clip}: {e}"));
+    /// From here on the clip is silent.
+    fn fail(&mut self, i: usize, e: Error) {
+        let slot = &mut self.slots[i];
+        slot.source = Source::Silent;
+        log(&format!("sound of clip {}: {e}", slot.clip));
         self.trouble = Some(e);
+    }
+
+    /// Gets the files ready whose sounds set in soon after timeline sample `at`. Opening one may take
+    /// longer than what has been mixed ahead lasts.
+    pub fn look_ahead(&mut self, at: i64) {
+        let score = self.score.clone();
+        // One that ends right here may still go on in the next clip.
+        let needed: Vec<u32> = score
+            .segments
+            .iter()
+            .filter(|g| g.start <= at + LOOK_AHEAD && at <= g.end())
+            .map(|g| g.clip)
+            .collect();
+        for segment in starting(&score.segments, at, LOOK_AHEAD) {
+            self.send(segment, segment.first_read(), &needed);
+        }
+    }
+
+    /// Sends a reader to where a sound sets in: that of the clip itself, one of the same file that is
+    /// not `needed`, or another if there is room.
+    fn send(&mut self, segment: &Segment, from: i64, needed: &[u32]) {
+        let &Segment { asset, clip, .. } = segment;
+        let kept = |(i, s): (usize, &Slot)| (i, s.used, needed.contains(&s.clip));
+        let own = self.slots.iter().position(|s| s.asset == asset && s.clip == clip);
+        let of_file = self.slots.iter().enumerate().filter(|(_, s)| s.asset == asset);
+        let Some(i) = own.or_else(|| spare(of_file.map(kept), 1)) else {
+            if let Some(i) = spare(self.slots.iter().enumerate().map(kept), MAX_READERS) {
+                self.slots.swap_remove(i);
+            }
+            if self.slots.len() < MAX_READERS {
+                self.open(segment, from);
+            }
+            return;
+        };
+        let slot = &mut self.slots[i];
+        slot.used = self.now;
+        if (slot.clip, slot.sent) == (clip, Some(from)) {
+            return;
+        }
+        (slot.clip, slot.sent) = (clip, Some(from));
+        slot.source = match std::mem::replace(&mut slot.source, Source::Silent) {
+            Source::Coming(reader) => Source::coming(move || received(&reader), from),
+            Source::Ready(reader) => Source::coming(move || Ok(reader), from),
+            Source::Silent => Source::Silent,
+        };
+    }
+
+    fn open(&mut self, segment: &Segment, from: i64) {
+        let uri = self.score.uris.iter().find(|(id, _)| *id == segment.asset).map(|(_, uri)| uri.clone());
+        let host = self.host.clone();
+        let open = move || {
+            let file = uri.and_then(|uri| host.open(&uri)).ok_or(Error::new("the file cannot be opened"))?;
+            Reader::open(file)
+        };
+        let (asset, clip, source) = (segment.asset, segment.clip, Source::coming(open, from));
+        self.slots.push(Slot { asset, clip, source, sent: Some(from), used: self.now });
     }
 
     fn slot(&mut self, segment: &Segment, from: i64) -> usize {
         let of_file = |s: &Slot| s.asset == segment.asset;
-        let continues = |s: &Slot| s.reader.as_ref().is_some_and(|r| r.at == Some(from));
+        let continues = |s: &Slot| matches!(&s.source, Source::Ready(r) if r.at == Some(from));
         let found = self
             .slots
             .iter()
@@ -224,12 +333,7 @@ impl Sounds {
                     self.slots.swap_remove(i);
                 }
             }
-            let uri = self.score.uris.iter().find(|(id, _)| *id == segment.asset).map(|(_, uri)| uri);
-            let file = uri.and_then(|uri| self.host.open(uri)).ok_or(Error::new("the file cannot be opened"));
-            let reader = file.and_then(Reader::open);
-            let reader = reader.map_err(|e| self.report(segment.clip, e)).ok();
-            let (asset, clip) = (segment.asset, segment.clip);
-            self.slots.push(Slot { asset, clip, reader, used: 0 });
+            self.open(segment, from);
             self.slots.len() - 1
         })
     }
@@ -240,11 +344,16 @@ impl SoundSource for Sounds {
         let i = self.slot(segment, from);
         self.now += 1;
         let slot = &mut self.slots[i];
-        (slot.clip, slot.used) = (segment.clip, self.now);
-        if let Some(reader) = &mut slot.reader {
+        (slot.clip, slot.used, slot.sent) = (segment.clip, self.now, None);
+        if let Source::Coming(reader) = &slot.source {
+            match received(reader) {
+                Ok(reader) => slot.source = Source::Ready(reader),
+                Err(e) => return self.fail(i, e),
+            }
+        }
+        if let Source::Ready(reader) = &mut slot.source {
             if let Err(e) = reader.read(from, out) {
-                slot.reader = None;
-                self.report(segment.clip, e);
+                self.fail(i, e);
             }
         }
     }

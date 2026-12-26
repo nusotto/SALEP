@@ -4,6 +4,7 @@ use crate::model::{Clip, Content, Crop, Kind, Project, TextStyle, Track};
 use crate::pick::HARDLY_ANYTHING_US;
 use crate::pose::{pose, Pose};
 use crate::retime::NORMAL_SPEED;
+use crate::stretch::LEEWAY;
 use crate::time::SAMPLE_RATE;
 use crate::transition::TransitionKind;
 
@@ -232,6 +233,16 @@ impl Segment {
         self.source_in + ((self.lead + k) * self.speed as i64).div_euclid(1000)
     }
 
+    /// Which source sample the mixer asks for first when this sets in.
+    pub fn first_read(&self) -> i64 {
+        let begin = self.source_at(0);
+        if self.speed == NORMAL_SPEED {
+            begin
+        } else {
+            (begin - LEEWAY).max(0)
+        }
+    }
+
     /// How long `source` samples last.
     fn lasting(&self, source: i64) -> i64 {
         (source.max(0) * 1000).div_euclid(self.speed as i64)
@@ -289,6 +300,19 @@ pub fn segments(p: &Project) -> Vec<Segment> {
         }
     }
     all
+}
+
+/// The sounds that set in after `at`, and within so many samples. One that goes on where another
+/// ends, as after a split, is no new sound.
+pub fn starting(segments: &[Segment], at: i64, within: i64) -> impl Iterator<Item = &Segment> {
+    let goes_on = move |next: &Segment| {
+        let ends_there = |s: &Segment| {
+            (s.asset, s.speed, s.end(), s.source_at(s.len))
+                == (next.asset, NORMAL_SPEED, next.start, next.first_read())
+        };
+        next.speed == NORMAL_SPEED && segments.iter().any(ends_there)
+    };
+    segments.iter().filter(move |s| s.start > at && s.start <= at + within && !goes_on(s))
 }
 
 /// A fade of its own goes on into what a transition adds to a clip. The longer one counts.
@@ -694,6 +718,31 @@ mod tests {
         assert_eq!(q, rect(350.0, 850.0, 300.0, 100.0));
         let fine = place((1000, 1000), (600, 200), low);
         assert_eq!(fine.shrink(2.0), q, "drawn with twice the detail, it looks the same");
+    }
+
+    #[test]
+    fn sounds_that_set_in_soon_are_known() {
+        let sound = |clip: u32, start: i64, source_in: i64| {
+            let (asset, len, speed, lead) = (1, 1000, 1000, 0);
+            Segment { clip, asset, start, len, source_in, speed, lead, volume: 500, fade_in: 0, fade_out: 0 }
+        };
+        let soon = |segments: &[Segment], at: i64| -> Vec<u32> {
+            starting(segments, at, 500).map(|s| s.clip).collect()
+        };
+        let apart = [sound(1, 0, 0), sound(2, 2000, 7000), sound(3, 2000, 0)];
+        for (at, expected) in
+            [(-1, &[1][..]), (0, &[]), (1499, &[]), (1500, &[2, 3]), (1999, &[2, 3]), (2000, &[])]
+        {
+            assert_eq!(soon(&apart, at), expected, "from {at}");
+        }
+        // The second goes on where the first ends, the third does not.
+        let next = [sound(1, 0, 0), sound(2, 1000, 1000), sound(3, 1000, 1001)];
+        assert_eq!(soon(&next, 900), [3]);
+        let other = [sound(1, 0, 0), Segment { asset: 2, ..sound(2, 1000, 1000) }];
+        assert_eq!(soon(&other, 900), [2]);
+        // At another speed every sound has a beginning of its own.
+        let faster = [sound(1, 0, 0), Segment { speed: 2000, ..sound(2, 1000, 1000) }];
+        assert_eq!(soon(&faster, 900), [2]);
     }
 
     #[test]

@@ -124,6 +124,25 @@ mod tests {
         assert_eq!(whole[550 * 2 + 1], 0.0);
     }
 
+    #[test]
+    fn the_first_read_is_known_in_advance() {
+        struct Asked(Vec<i64>);
+        impl SoundSource for Asked {
+            fn read(&mut self, _: &Segment, from: i64, _: &mut [f32]) {
+                self.0.push(from);
+            }
+        }
+        for speed in [500, NORMAL_SPEED, 2000] {
+            for (source_in, lead) in [(0, 0), (100, 0), (48_000, 0), (48_000, 5000)] {
+                let lead = if speed == NORMAL_SPEED { 0 } else { lead };
+                let segment = Segment { speed, lead, ..segment(1, 300, 9000, source_in) };
+                let mut asked = Asked(Vec::new());
+                Mixer::default().render(&[segment], 0, &mut [0.0; 2048], &mut asked);
+                assert_eq!(asked.0.first(), Some(&segment.first_read()), "{segment:?}");
+            }
+        }
+    }
+
     /// One steady tone per clip, as strong as `loudness`.
     struct Steady(f32);
 

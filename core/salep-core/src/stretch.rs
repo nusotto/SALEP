@@ -12,7 +12,7 @@ use crate::plan::Segment;
 /// How long two pieces are blended, in samples. A piece is twice as long.
 const BLEND: usize = 960;
 /// How far a piece may be moved either way. Enough for one wave of a deep voice.
-const LEEWAY: i64 = 480;
+pub(crate) const LEEWAY: i64 = 480;
 /// The first search looks at every so many samples only.
 const COARSE: usize = 4;
 
