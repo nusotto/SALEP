@@ -11,6 +11,7 @@ use salep_core::plan::{segments, Segment};
 use salep_core::resample::Resampler;
 use salep_core::time::SAMPLE_RATE;
 
+use super::background::LEAVING;
 use super::sys::{log, Codec, Extractor, Feed};
 use crate::{Error, Host, Result};
 
@@ -165,6 +166,14 @@ struct Slot {
     /// `None` when the file cannot be read, which then stays silent.
     reader: Option<Reader>,
     used: u64,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        if let Some(reader) = self.reader.take() {
+            LEAVING.run(move || drop(reader));
+        }
+    }
 }
 
 /// The open sound files of a project.

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use salep_core::model::Project;
 use salep_core::time::SAMPLE_RATE;
 
+use super::background::LEAVING;
 use super::scene::Scene;
 use super::sound::{Score, Sounds};
 use super::speaker::Speaker;
@@ -221,6 +222,8 @@ impl Engine {
                     self.stop();
                     self.scene.clear();
                     self.sounds = None;
+                    // If it takes longer, something is wrong with them.
+                    LEAVING.wait(Duration::from_secs(5));
                 }
                 self.stale = true;
                 self.answer(&done);

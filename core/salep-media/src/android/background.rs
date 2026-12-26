@@ -1,0 +1,29 @@
+//! What is done beside the threads that have to keep time.
+
+use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
+
+use crate::leaving::Leaving;
+use crate::{Error, Result};
+
+/// Decoders that are closing. Nobody waits for them, but until they are gone they take up room.
+pub static LEAVING: Leaving = Leaving::new();
+
+pub type Loading<T> = Receiver<Result<T>>;
+
+pub fn in_background<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Loading<T> {
+    let (done, result) = sync_channel(1);
+    std::thread::spawn(move || {
+        // Nobody may be waiting any more.
+        let _ = done.send(work());
+    });
+    result
+}
+
+/// What was loaded in the background, once it is there.
+pub fn arrived<T>(loading: &Loading<T>) -> Option<Result<T>> {
+    match loading.try_recv() {
+        Ok(result) => Some(result),
+        Err(TryRecvError::Empty) => None,
+        Err(TryRecvError::Disconnected) => Some(Err(Error::new("loading broke off"))),
+    }
+}

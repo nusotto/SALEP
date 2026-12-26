@@ -3,7 +3,6 @@
 use std::ffi::c_void;
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::ptr::{null, null_mut};
-use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,6 +13,7 @@ use salep_core::plan::{fit, layers, place, upcoming, Arrival, Drawn, Layer, Laye
 use salep_core::pose::Pose;
 use salep_core::transition::TransitionKind;
 
+use super::background::{arrived, in_background, Loading, LEAVING};
 use super::still;
 use super::sys::log;
 use super::video::{Image, VideoDecoder};
@@ -73,8 +73,6 @@ struct Shown {
     crop: Crop,
     buffer: (u32, u32),
 }
-
-type Loading<T> = Receiver<Result<T>>;
 
 enum Decoder {
     Loading(Loading<(VideoDecoder, Option<Image>)>),
@@ -292,7 +290,7 @@ impl Scene {
         });
     }
 
-    /// Gives every decoder back to the system.
+    /// Gives every decoder back to the system, which takes until [`LEAVING`] is done.
     pub fn clear(&mut self) {
         self.drop_videos(|_| true);
         self.drop_stills(|_| true);
@@ -442,8 +440,11 @@ impl Scene {
         while let Some(i) = spare(self.videos.iter().enumerate().map(kept), MAX_VIDEOS) {
             self.drop_video(i);
         }
-        let mut loading = self.videos.iter().filter(|v| v.loading());
-        loading.clone().count() < MAX_LOADING && (self.videos.len() < MAX_VIDEOS || loading.all(needed))
+        let closing = LEAVING.count();
+        // One more is opened if none will go.
+        let none_will = closing == 0 && self.videos.iter().all(|v| needed(v) || !v.loading());
+        let under_way = self.videos.iter().filter(|v| v.loading()).count();
+        under_way < MAX_LOADING && (self.videos.len() + closing < MAX_VIDEOS || none_will)
     }
 
     fn put_on_screen(&mut self, i: usize, image: Image) -> Result<()> {
@@ -497,11 +498,17 @@ impl Scene {
     }
 
     fn drop_video(&mut self, i: usize) {
-        let mut video = self.videos.swap_remove(i);
-        if let Some(shown) = video.shown.take() {
+        let Video { decoder, texture, shown, .. } = self.videos.swap_remove(i);
+        if let Some(shown) = shown {
             self.give_back(shown);
         }
-        self.compositor.delete(video.texture);
+        self.compositor.delete(texture);
+        LEAVING.run(move || {
+            if let Decoder::Loading(result) = decoder {
+                // It has to come before it can go.
+                drop(result.recv());
+            }
+        });
     }
 
     // --- Pictures and text ---
@@ -620,22 +627,4 @@ fn text(style: TextStyle, canvas: (u32, u32), pose: &Pose, zoom: f32) -> Subject
     };
     let letters = pose.written.map(|part| (part * style.text.chars().count() as f32).round() as u32);
     Subject::Text(style, canvas, finer, letters)
-}
-
-/// What was loaded in the background, once it is there.
-fn arrived<T>(loading: &Loading<T>) -> Option<Result<T>> {
-    match loading.try_recv() {
-        Ok(result) => Some(result),
-        Err(TryRecvError::Empty) => None,
-        Err(TryRecvError::Disconnected) => Some(Err(Error::new("loading broke off"))),
-    }
-}
-
-fn in_background<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Loading<T> {
-    let (done, result) = sync_channel(1);
-    std::thread::spawn(move || {
-        // Nobody may be waiting any more.
-        let _ = done.send(work());
-    });
-    result
 }
