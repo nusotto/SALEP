@@ -6,6 +6,7 @@
 
 use std::f32::consts::PI;
 
+use crate::lanes::add_product;
 use crate::mix::SoundSource;
 use crate::plan::Segment;
 
@@ -15,6 +16,10 @@ const BLEND: usize = 960;
 pub(crate) const LEEWAY: i64 = 480;
 /// The first search looks at every so many samples only.
 const COARSE: usize = 4;
+/// How many sums are kept in a comparison. With fewer, large cores would wait for them.
+const LANES: usize = 16;
+/// No sample is left out of either search.
+const _: () = assert!(BLEND.is_multiple_of(LANES * COARSE));
 
 /// The sound of one clip, read from its source once and in order.
 pub struct Stretch {
@@ -142,12 +147,11 @@ fn identity(segment: &Segment) -> (u32, u32, i64, u32) {
 
 /// How much `b` moves like `a`, whichever of them is louder.
 fn likeness(a: &[f32], b: &[f32]) -> f32 {
-    // In lanes, for the compiler to do several at once.
-    let (mut product, mut power) = ([0.0f32; 8], [0.0f32; 8]);
-    for (a, b) in a.chunks_exact(8).zip(b.chunks_exact(8)) {
-        for i in 0..8 {
-            product[i] += a[i] * b[i];
-            power[i] += b[i] * b[i];
+    let (mut product, mut power) = ([0.0; LANES], [0.0; LANES]);
+    for (a, b) in a.chunks_exact(LANES).zip(b.chunks_exact(LANES)) {
+        for i in 0..LANES {
+            product[i] = add_product(product[i], a[i], b[i]);
+            power[i] = add_product(power[i], b[i], b[i]);
         }
     }
     let (product, power): (f32, f32) = (product.iter().sum(), power.iter().sum());

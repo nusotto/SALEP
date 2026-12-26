@@ -44,6 +44,21 @@ jobs:
       - name: Test
         run: cargo test --locked --workspace
 
+  # Phones do the arithmetic with instructions of their own, see core/salep-core/src/lanes.rs.
+  rust-arm:
+    name: Rust on ARM
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the Rust that rust-toolchain.toml names
+        run: rustup toolchain install
+      - name: Test
+        run: cargo test --release --locked --package salep-core
+
   android:
     name: Android
     runs-on: ubuntu-24.04
