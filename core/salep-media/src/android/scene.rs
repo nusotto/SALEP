@@ -20,6 +20,7 @@ use super::video::{Image, VideoDecoder};
 use super::window::Window;
 use crate::compositor::{cut, uv_for, Compositor, Crop, DrawItem, Passing, Picture, EXTERNAL, WHOLE};
 use crate::egl::{Gpu, Screen};
+use crate::quality::{picture_side, picture_side_on};
 use crate::stale::spare;
 use crate::{Error, Host, Pixels, Result};
 
@@ -34,8 +35,6 @@ const MAX_LOADING: usize = 3;
 const MAX_IDLE: usize = 2;
 /// How long before it comes into the picture a clip gets ready.
 const LOOK_AHEAD_US: i64 = 1_000_000;
-/// Every device can handle textures of this size.
-const MAX_TEXTURE: u32 = 4096;
 
 type EglImage = *mut c_void;
 
@@ -113,7 +112,8 @@ impl Video {
 
 #[derive(PartialEq)]
 enum Subject {
-    Picture(u32),
+    /// With how many pixels its longer side may have.
+    Picture(u32, u32),
     /// The canvas it is for, how much finer than that, and after how many letters it breaks off.
     Text(TextStyle, (u32, u32), u32, Option<u32>),
 }
@@ -146,6 +146,10 @@ pub struct Scene {
     now: u64,
     /// How many pixels of the screen lie on one of the canvas.
     zoom: f32,
+    /// How many pixels a picture may have on its longer side.
+    side: u32,
+    /// Pictures need not be any finer than what the screen shows of them.
+    for_screen: bool,
     /// What went wrong with a clip that should be in the picture.
     trouble: Option<Error>,
     /// There was no time to wait for something that belongs in the picture.
@@ -156,6 +160,13 @@ pub struct Scene {
 }
 
 impl Scene {
+    /// Draws for a screen, which may be smaller than the film.
+    pub fn for_screen(host: Arc<dyn Host>) -> Result<Self> {
+        let mut scene = Self::new(host)?;
+        scene.for_screen = true;
+        Ok(scene)
+    }
+
     pub fn new(host: Arc<dyn Host>) -> Result<Self> {
         let gpu = Gpu::new()?;
         Ok(Self {
@@ -164,6 +175,8 @@ impl Scene {
             stills: Vec::new(),
             now: 0,
             zoom: 1.0,
+            side: 0,
+            for_screen: false,
             trouble: None,
             unready: false,
             bridge: Bridge::new(&gpu)?,
@@ -211,6 +224,11 @@ impl Scene {
         self.unready = false;
         let canvas = p.composition.size();
         self.zoom = viewport.0 as f32 / canvas.0 as f32;
+        let side = if self.for_screen { picture_side_on(viewport, canvas) } else { picture_side(canvas) };
+        if side != self.side {
+            self.side = side;
+            self.drop_stills(|s| matches!(s.subject, Subject::Picture(..)));
+        }
         let tracks = layers(p, frame);
         let on_screen: Vec<u32> = tracks.iter().flat_map(Drawn::layers).map(|l| l.clip).collect();
         let mut pictures = Vec::new();
@@ -273,7 +291,7 @@ impl Scene {
                     served.push((asset, layer.clip));
                 }
                 LayerSource::Image { asset } => {
-                    self.still(p, Subject::Picture(asset), &|| false);
+                    self.still(p, Subject::Picture(asset, self.side), &|| false);
                 }
                 LayerSource::Text(style) => {
                     let subject = text(style, p.composition.size(), &layer.pose, self.zoom);
@@ -297,7 +315,7 @@ impl Scene {
         self.drop_stills(|s| {
             matches!(s.texture, Texture::Failed)
                 || match &s.subject {
-                    Subject::Picture(asset) => !uses(*asset),
+                    Subject::Picture(asset, _) => !uses(*asset),
                     Subject::Text(text, ..) => {
                         !clips().any(|c| matches!(&c.content, Content::Text { style } if style == text))
                     }
@@ -341,7 +359,7 @@ impl Scene {
                 })
             }
             LayerSource::Image { asset } => {
-                let (texture, size, _) = self.finished(p, Subject::Picture(*asset), go_on)?;
+                let (texture, size, _) = self.finished(p, Subject::Picture(*asset, self.side), go_on)?;
                 let quad = fit(canvas, size, 0, crop, pose);
                 Some(DrawItem { quad, texture, external: false, uv: cut(WHOLE, crop, mirror), opacity })
             }
@@ -602,20 +620,18 @@ impl Scene {
             return Some(i);
         }
         // Text is drawn at once, so it only needs the room.
-        let loads = matches!(subject, Subject::Picture(_));
+        let loads = matches!(subject, Subject::Picture(..));
         if !self.wait(go_on, |scene| scene.room_for_still() || !loads) {
             return None;
         }
-        let (host, canvas) = (self.host.clone(), p.composition.size());
+        let host = self.host.clone();
         let texture = match &subject {
-            Subject::Picture(asset) => {
-                let uri = p.asset(*asset).map(|a| a.uri.clone());
-                // Twice the canvas leaves room for zooming in.
-                let limit = (canvas.0.max(canvas.1) * 2).min(MAX_TEXTURE);
+            &Subject::Picture(asset, side) => {
+                let uri = p.asset(asset).map(|a| a.uri.clone());
                 Texture::Loading(in_background(move || {
                     let file =
                         uri.and_then(|uri| host.open(&uri)).ok_or(Error::new("the file cannot be opened"))?;
-                    still::decode(&file, limit)
+                    still::decode(&file, side)
                 }))
             }
             Subject::Text(style, canvas, scale, letters) => match host.text(style, *canvas, *scale, *letters)

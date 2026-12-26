@@ -43,7 +43,7 @@ impl Preview {
         let state = Arc::new(State::default());
         let thread = std::thread::spawn({
             let state = state.clone();
-            move || match Scene::new(host.clone()) {
+            move || match Scene::for_screen(host.clone()) {
                 Ok(scene) => Engine::new(host, scene, state).run(&inbox),
                 Err(e) => log(&format!("no preview: {e}")),
             }
