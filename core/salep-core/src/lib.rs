@@ -3,6 +3,7 @@
 pub mod composition;
 pub mod edit;
 pub mod history;
+mod lanes;
 mod magnet;
 pub mod mix;
 pub mod model;

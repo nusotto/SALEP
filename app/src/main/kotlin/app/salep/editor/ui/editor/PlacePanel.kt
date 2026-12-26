@@ -7,6 +7,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,7 +38,8 @@ private fun near(value: Int, step: Int, reach: Int): Int {
 /** Every number of a placement, and the keys that hold it at a moment. */
 @Composable
 fun PlacePanel(vm: EditorViewModel, view: ProjectView, clip: ClipView, modifier: Modifier = Modifier) {
-    val placement = remember(view, vm.playhead) { vm.placementOf(clip) }
+    // Only keys and changes give it another value, not every step of the playhead.
+    val placement by remember(vm, clip) { derivedStateOf { vm.placementOf(clip) } }
     fun change(edit: Placement.() -> Placement) = vm.setPlacement(placement.edit())
     SettingsPanel(R.string.place, vm::closePanel, modifier, more = { Keys(vm, clip) }) {
         Choices {
@@ -64,7 +67,7 @@ fun PlacePanel(vm: EditorViewModel, view: ProjectView, clip: ClipView, modifier:
         // Counted from where it is, so that keys do not send it around once more.
         FineSlider(
             vm, R.string.angle, decimal(angle * 100L) + "°", angle.toFloat(), -HALF_TURN.toFloat()..HALF_TURN.toFloat(),
-            onSlide = { change { copy(rotation = rotation + near((it / 10).roundToInt() * 10, QUARTER, 30) - angle) } },
+            onSlide = { change { copy(rotation = rotation + near((it / 10).roundToInt() * 10, QUARTER, 30) - shortest(rotation)) } },
             onStep = { change { copy(rotation = rotation + it * 10) } },
         )
         FineSlider(
@@ -112,10 +115,9 @@ private fun FineSlider(
 /** Puts a key at the playhead or takes it away, and goes from one to the next. */
 @Composable
 private fun Keys(vm: EditorViewModel, clip: ClipView) {
-    val here = vm.timeline.originSample
-    val before = clip.keys.lastOrNull { it < here && it >= clip.startSample }
-    val after = clip.keys.firstOrNull { it > here && it < clip.endSample }
-    val on = vm.isOnKey(clip)
+    val before by remember(vm, clip) { derivedStateOf { clip.keys.lastOrNull { it < vm.timeline.originSample && it >= clip.startSample } } }
+    val after by remember(vm, clip) { derivedStateOf { clip.keys.firstOrNull { it > vm.timeline.originSample && it < clip.endSample } } }
+    val on by remember(vm, clip) { derivedStateOf { vm.isOnKey(clip) } }
     IconButton({ before?.let(vm::seekTo) }, enabled = before != null) { Icon(Icons.Back, stringResource(R.string.key_before)) }
     IconButton(vm::toggleKey) { Icon(if (on) Icons.KeyOn else Icons.Key, stringResource(if (on) R.string.key_drop else R.string.key_put)) }
     IconButton({ after?.let(vm::seekTo) }, enabled = after != null) { Icon(Icons.Forward, stringResource(R.string.key_after)) }

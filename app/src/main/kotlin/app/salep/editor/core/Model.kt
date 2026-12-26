@@ -366,6 +366,24 @@ data class ProjectView(
         clip.speed > 0 && asset(clip.asset).let { it != null && (it.kind == Kind.Audio || it.kind == Kind.Video && it.hasAudio) }
 }
 
+/**
+ * The same as this, with everything that is as it was in [old] taken from there. The screen tells
+ * by that what it can leave alone.
+ */
+internal fun ProjectView.keeping(old: ProjectView): ProjectView = copy(
+    assets = assets.keeping(old.assets, Asset::id) { new, before -> if (new == before) before else new },
+    tracks = tracks.keeping(old.tracks, TrackView::id) { new, before ->
+        val clips = new.clips.keeping(before.clips, ClipView::id) { clip, was -> if (clip == was) was else clip }
+        new.copy(clips = clips).let { if (it == before) before else it }
+    },
+)
+
+private fun <T> List<T>.keeping(old: List<T>, id: (T) -> Int, keep: (new: T, before: T) -> T): List<T> {
+    val before = old.associateBy(id)
+    val kept = map { new -> before[id(new)]?.let { keep(new, it) } ?: new }
+    return if (kept.size == old.size && kept.indices.all { kept[it] === old[it] }) old else kept
+}
+
 @Serializable
 data class TrackView(
     val id: Int,

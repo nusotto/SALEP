@@ -1,52 +1,57 @@
 //! The preview: one thread that owns the GPU and follows the speaker.
 
+use std::cell::Cell;
 use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::Arc;
-use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use salep_core::model::Project;
 use salep_core::time::SAMPLE_RATE;
 
+use super::background::LEAVING;
 use super::scene::Scene;
 use super::sound::{Score, Sounds};
 use super::speaker::Speaker;
 use super::sys::log;
 use super::window::Window;
 use crate::egl::Screen;
+use crate::slow::Slow;
 use crate::state::State;
+use crate::threads::{start, Task};
 use crate::Host;
 
 enum Message {
     Project(Arc<Project>),
-    /// The answer tells that the old window is no longer in use.
-    Window(Option<(Window, (u32, u32))>, SyncSender<()>),
+    Open(Window, (u32, u32)),
+    /// The answer tells that the window is no longer in use. The rest takes its time.
+    Close(SyncSender<()>),
     Seek(i64),
     Play,
     Pause,
-    /// Whether to leave the decoders to somebody else for a while.
-    Rest(bool, SyncSender<()>),
-    Quit,
+    /// Leaves the decoders to somebody else. The answer tells that they are free.
+    Rest(SyncSender<()>),
+    Wake,
+    /// Answers like `Close`.
+    Quit(SyncSender<()>),
 }
 
 pub struct Preview {
     messages: Sender<Message>,
     state: Arc<State>,
-    thread: Option<JoinHandle<()>>,
 }
 
 impl Preview {
     pub fn new(host: Arc<dyn Host>) -> Self {
         let (messages, inbox) = channel();
         let state = Arc::new(State::default());
-        let thread = std::thread::spawn({
+        start(Task::Picture, {
             let state = state.clone();
-            move || match Scene::new(host.clone()) {
+            move || match Scene::for_screen(host.clone()) {
                 Ok(scene) => Engine::new(host, scene, state).run(&inbox),
                 Err(e) => log(&format!("no preview: {e}")),
             }
         });
-        Self { messages, state, thread: Some(thread) }
+        Self { messages, state }
     }
 
     pub fn frame(&self) -> i64 {
@@ -61,9 +66,12 @@ impl Preview {
         self.send(Message::Project(Arc::new(project)));
     }
 
-    /// Returns once the previous window is no longer in use.
+    /// Without a window it returns once the previous one is no longer in use.
     pub fn set_window(&self, window: Option<(Window, (u32, u32))>) {
-        self.ask(|done| Message::Window(window, done));
+        match window {
+            Some((window, size)) => self.send(Message::Open(window, size)),
+            None => self.ask(Message::Close),
+        }
     }
 
     pub fn seek(&self, frame: i64) {
@@ -82,7 +90,11 @@ impl Preview {
 
     /// Returns once the decoders are free, when `on`.
     pub fn rest(&self, on: bool) {
-        self.ask(|done| Message::Rest(on, done));
+        if on {
+            self.ask(Message::Rest);
+        } else {
+            self.send(Message::Wake);
+        }
     }
 
     fn send(&self, message: Message) {
@@ -94,17 +106,16 @@ impl Preview {
 
     fn ask(&self, message: impl FnOnce(SyncSender<()>) -> Message) {
         let (done, answer) = sync_channel(1);
+        self.state.ask_answer();
         self.send(message(done));
         let _ = answer.recv();
     }
 }
 
+/// Returns once the window is no longer in use.
 impl Drop for Preview {
     fn drop(&mut self) {
-        self.send(Message::Quit);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        self.ask(Message::Quit);
     }
 }
 
@@ -123,6 +134,7 @@ struct Engine {
     /// Something changed that the frame number does not tell.
     stale: bool,
     resting: bool,
+    slow: Slow,
 }
 
 impl Engine {
@@ -139,6 +151,7 @@ impl Engine {
             frame: 0,
             stale: false,
             resting: false,
+            slow: Slow::default(),
         }
     }
 
@@ -183,23 +196,18 @@ impl Engine {
                 self.project = Some(project);
                 self.stale = true;
             }
-            Message::Window(window, done) => {
-                if let Some((screen, ..)) = self.screen.take() {
-                    self.scene.close(screen);
-                }
-                match window {
-                    Some((window, size)) => match self.scene.open(&window) {
-                        Ok(screen) => self.screen = Some((screen, size, window)),
-                        Err(e) => log(&format!("window: {e}")),
-                    },
-                    None => {
-                        self.stop();
-                        self.scene.clear();
-                        self.sounds = None;
-                    }
+            Message::Open(window, size) => {
+                self.close_screen();
+                match self.scene.open(&window) {
+                    Ok(screen) => self.screen = Some((screen, size, window)),
+                    Err(e) => log(&format!("window: {e}")),
                 }
                 self.stale = true;
-                let _ = done.send(());
+            }
+            Message::Close(done) => {
+                self.close_screen();
+                self.answer(&done);
+                self.close_files();
             }
             Message::Seek(frame) => {
                 self.stop();
@@ -212,25 +220,43 @@ impl Engine {
                 self.state.done();
             }
             Message::Pause => self.stop(),
-            Message::Rest(on, done) => {
-                self.resting = on;
-                if on {
-                    self.stop();
-                    self.scene.clear();
-                    self.sounds = None;
-                }
-                self.stale = true;
-                let _ = done.send(());
+            Message::Rest(done) => {
+                self.resting = true;
+                self.close_files();
+                // If it takes longer, something is wrong with them.
+                LEAVING.wait(Duration::from_secs(5));
+                self.answer(&done);
             }
-            Message::Quit => {
-                self.stop();
-                if let Some((screen, ..)) = self.screen.take() {
-                    self.scene.close(screen);
-                }
+            Message::Wake => {
+                self.resting = false;
+                self.stale = true;
+            }
+            Message::Quit(done) => {
+                self.close_screen();
+                self.answer(&done);
+                self.close_files();
                 return false;
             }
         }
         true
+    }
+
+    fn answer(&self, done: &SyncSender<()>) {
+        self.state.answered();
+        let _ = done.send(());
+    }
+
+    fn close_screen(&mut self) {
+        if let Some((screen, ..)) = self.screen.take() {
+            self.scene.close(screen);
+        }
+    }
+
+    /// Stops playing and gives back every decoder, see [`Scene::clear`].
+    fn close_files(&mut self) {
+        self.stop();
+        self.scene.clear();
+        self.sounds = None;
     }
 
     fn play(&mut self) {
@@ -299,12 +325,26 @@ impl Engine {
         }
         // At the very end the last picture stays.
         let frame = self.frame.clamp(0, (project.duration_frames() - 1).max(0));
-        self.scene.draw(project, frame, *size);
-        if let Err(e) = self.scene.show(screen, None) {
-            log(&format!("show: {e}"));
+        let (began, cut_short) = (Instant::now(), Cell::new(false));
+        let go_on = || {
+            cut_short.set(cut_short.get() || self.state.moved_on(began.elapsed()));
+            !cut_short.get()
+        };
+        if self.scene.draw(project, frame, *size, &go_on) {
+            if let Err(e) = self.scene.show(screen, None) {
+                log(&format!("show: {e}"));
+            }
         }
-        if self.speaker.is_some() {
-            self.scene.look_ahead(project, frame);
+        // Whatever comes in between, this picture is still to be finished if the place stays.
+        self.stale = cut_short.get();
+        let took = began.elapsed();
+        if self.slow.worth_telling(took, Instant::now()) {
+            let playing = if self.speaker.is_some() { " while playing" } else { "" };
+            let unfinished = if self.stale { ", and it is not finished" } else { "" };
+            log(&format!("frame {frame} took {} ms{playing}{unfinished}", took.as_millis()));
+        }
+        if !self.stale {
+            self.scene.look_ahead(project, frame, self.speaker.is_some());
         }
     }
 }

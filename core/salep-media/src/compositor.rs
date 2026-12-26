@@ -25,6 +25,25 @@ pub struct DrawItem {
     pub opacity: f32,
 }
 
+impl DrawItem {
+    /// Whether nothing shows through it. A photo or a text may have holes, a video has none.
+    fn is_opaque(&self) -> bool {
+        self.external && self.opacity >= 1.0 && self.quad.turn % 90.0 == 0.0
+    }
+
+    fn hides_all_of(&self, canvas: (u32, u32)) -> bool {
+        let Quad { x, y, w, h, turn } = self.quad;
+        let fills = x <= 0.0 && y <= 0.0 && x + w >= canvas.0 as f32 && y + h >= canvas.1 as f32;
+        fills && turn % 180.0 == 0.0 && self.is_opaque()
+    }
+}
+
+/// Leaves out what a video above it hides altogether.
+fn in_sight(canvas: (u32, u32), pictures: &[Picture]) -> &[Picture] {
+    let hides = |p: &Picture| matches!(p, Picture::One(item) if item.hides_all_of(canvas));
+    &pictures[pictures.iter().rposition(hides).unwrap_or(0)..]
+}
+
 /// What one track adds to the canvas.
 pub enum Picture {
     One(DrawItem),
@@ -185,10 +204,10 @@ impl Compositor {
     /// Draws `pictures` bottom to top. Positions are canvas pixels; the canvas fills the viewport.
     pub fn draw(&self, canvas: (u32, u32), viewport: (u32, u32), background: u32, pictures: &[Picture]) {
         let gl = &self.gl;
+        let pictures = in_sight(canvas, pictures);
         let part = |shift: u32| (background >> shift & 0xFF) as f32 / 255.0;
         unsafe {
             gl.viewport(0, 0, viewport.0 as i32, viewport.1 as i32);
-            gl.enable(glow::BLEND);
             gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
             gl.active_texture(glow::TEXTURE0);
             gl.bind_vertex_array(Some(self.layout));
@@ -226,6 +245,16 @@ impl Compositor {
         result
     }
 
+    /// Whether the next layer is mixed with what is there. Where nothing would show through, a GPU
+    /// that knows can leave out what is below, pixel by pixel, and need not look it up.
+    unsafe fn blend(&self, on: bool) {
+        if on {
+            self.gl.enable(glow::BLEND);
+        } else {
+            self.gl.disable(glow::BLEND);
+        }
+    }
+
     /// Draws one layer onto the current target.
     unsafe fn draw_item(&self, canvas: (u32, u32), viewport: (u32, u32), item: &DrawItem) {
         let (painter, target) = if item.external {
@@ -240,6 +269,7 @@ impl Compositor {
         self.gl.uniform_1_f32(painter.opacity.as_ref(), item.opacity);
         self.gl.uniform_2_f32(painter.size.as_ref(), w * zoom, h * zoom);
         self.gl.bind_texture(target, Some(item.texture));
+        self.blend(!item.is_opaque());
         self.draw_quad(canvas, item.quad, item.uv);
     }
 
@@ -323,6 +353,7 @@ impl Compositor {
         gl.active_texture(glow::TEXTURE0);
         gl.bind_texture(glow::TEXTURE_2D, Some(from.texture));
         let all = Quad { x: 0.0, y: 0.0, w: canvas.0 as f32, h: canvas.1 as f32, turn: 0.0 };
+        self.blend(true);
         self.draw_quad(canvas, all, WHOLE);
     }
 
@@ -608,6 +639,54 @@ mod tests {
         };
         s.draw((10, 10), &[one(red, all), Picture::Passing(passing)]);
         assert!(s.at(5, 5)[0].abs_diff(128) <= 2, "{:?}", s.at(5, 5));
+    }
+
+    #[test]
+    fn a_video_hides_what_is_below_if_it_is_whole_and_straight() {
+        let s = Stage::new((40, 20));
+        let any = s.picture(1, 1, &[RED]);
+        let video = |quad| DrawItem { external: true, ..item(any, quad) };
+        let all = quad(0.0, 0.0, 40.0, 20.0);
+        assert!(video(all).is_opaque());
+        assert!(video(Quad { turn: -90.0, ..all }).is_opaque());
+        assert!(!video(Quad { turn: 5.0, ..all }).is_opaque(), "its edges are smooth");
+        assert!(!DrawItem { opacity: 0.99, ..video(all) }.is_opaque());
+        assert!(!item(any, all).is_opaque(), "a picture may have holes");
+
+        let seen = |pictures: &[Picture]| pictures.len() - in_sight((40, 20), pictures).len();
+        let below = || one(any, all);
+        assert_eq!(seen(&[]), 0);
+        assert_eq!(seen(&[below(), below()]), 0);
+        assert_eq!(seen(&[below(), Picture::One(video(all)), below(), Picture::One(video(all)), below()]), 3);
+        assert_eq!(seen(&[below(), Picture::One(video(quad(-5.0, -5.0, 50.0, 30.0)))]), 1);
+        assert_eq!(seen(&[below(), Picture::One(video(Quad { turn: 180.0, ..all }))]), 1);
+        for part in [quad(1.0, 0.0, 40.0, 20.0), quad(0.0, 0.0, 40.0, 19.0), Quad { turn: 90.0, ..all }] {
+            assert_eq!(seen(&[below(), Picture::One(video(part))]), 0, "{part:?}");
+        }
+        let (from, to, kind) = (Some(video(all)), Some(video(all)), TransitionKind::Crossfade);
+        assert_eq!(seen(&[below(), Picture::Passing(Passing { from, to, kind, at: 0.5 })]), 0);
+    }
+
+    #[test]
+    fn what_comes_after_a_video_lets_it_through() {
+        let s = Stage::new((40, 20));
+        let (white, blue) = (s.picture(1, 1, &[WHITE]), s.picture(1, 1, &[BLUE]));
+        let (all, left) = (quad(0.0, 0.0, 40.0, 20.0), quad(0.0, 0.0, 20.0, 20.0));
+        // No decoder has drawn into it, so it is black.
+        let video = |quad| {
+            let texture = s.compositor.external().unwrap();
+            DrawItem { quad, texture, external: true, uv: WHOLE, opacity: 1.0 }
+        };
+        let faint = || Picture::One(DrawItem { opacity: 0.5, ..item(blue, all) });
+        s.draw((40, 20), &[one(white, all), Picture::One(video(left)), faint()]);
+        let (over_video, over_white) = (s.at(5, 5), s.at(30, 5));
+        assert!(over_video[0] == 0 && over_video[2].abs_diff(128) <= 1, "{over_video:?}");
+        assert!(over_white[0].abs_diff(128) <= 1 && over_white[2] == 255, "{over_white:?}");
+        // A transition is mixed from videos, and shows what is below it as well.
+        let (from, to, kind) = (Some(video(left)), Some(video(left)), TransitionKind::Crossfade);
+        let passing = Picture::Passing(Passing { from, to, kind, at: 0.5 });
+        s.draw((40, 20), &[one(white, all), Picture::One(video(left)), passing]);
+        assert_eq!((s.at(5, 5), s.at(30, 5)), (BLACK, WHITE));
     }
 
     #[test]

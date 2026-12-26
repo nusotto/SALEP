@@ -17,6 +17,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -65,28 +66,38 @@ fun Overview(vm: EditorViewModel, view: ProjectView) {
                     }
                 }
             }
-            .padding(horizontal = Margin, vertical = 12.dp).drawBehind { film(vm.timeline, view) },
+            .padding(horizontal = Margin, vertical = 12.dp)
+            // Each with a layer of its own: the clips stay as they are while the playhead moves over them.
+            .graphicsLayer().drawBehind { film(view) }
+            .graphicsLayer().drawBehind { window(vm.timeline, view) },
     )
 }
 
-private fun DrawScope.film(timeline: TimelineState, view: ProjectView) {
+/** Where [sample] lies across the whole width. */
+private fun DrawScope.x(sample: Long, view: ProjectView): Float {
     val length = view.rate.frameToSample(view.durationFrames).toDouble()
-    fun x(sample: Long) = (sample / length * size.width).toFloat().coerceIn(0f, size.width)
+    return (sample / length * size.width).toFloat().coerceIn(0f, size.width)
+}
+
+private fun DrawScope.film(view: ProjectView) {
     drawRect(Palette.Well)
     val height = size.height / view.tracks.size
     view.tracks.asReversed().forEachIndexed { row, track ->
         for (clip in track.clips) {
-            val left = x(clip.startSample)
-            val box = Size((x(clip.endSample) - left).coerceAtLeast(1f), (height - 1f).coerceAtLeast(1f))
+            val left = x(clip.startSample, view)
+            val box = Size((x(clip.endSample, view) - left).coerceAtLeast(1f), (height - 1f).coerceAtLeast(1f))
             drawRect(Palette.of(view.kindOf(clip)), Offset(left, row * height), box, alpha = 0.7f)
         }
     }
-    // What the timeline below shows of it.
+}
+
+/** The playhead, and what the timeline below shows of the film. */
+private fun DrawScope.window(timeline: TimelineState, view: ProjectView) {
     val half = timeline.samples(timeline.width / 2f)
-    val from = x(timeline.shownSample - half)
-    val to = x(timeline.shownSample + half)
+    val from = x(timeline.shownSample - half, view)
+    val to = x(timeline.shownSample + half, view)
     val rim = 4.dp.toPx()
     drawRect(Palette.Ink, Offset(from, -rim), Size(to - from, size.height + 2 * rim), alpha = 0.6f, style = Stroke(1.dp.toPx()))
     val line = 2.dp.toPx()
-    drawRect(Palette.Ink, Offset(x(timeline.shownSample) - line / 2, -rim), Size(line, size.height + 2 * rim))
+    drawRect(Palette.Ink, Offset(x(timeline.shownSample, view) - line / 2, -rim), Size(line, size.height + 2 * rim))
 }

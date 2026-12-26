@@ -2,6 +2,7 @@ package app.salep.editor.ui.editor
 
 import android.graphics.Bitmap
 import android.net.Uri
+import android.util.LruCache
 import android.view.Surface
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Stable
@@ -68,7 +69,11 @@ class EditorViewModel(
 
     /** While an export needs the decoders. */
     private var resting by mutableStateOf(false)
-    internal val art = ClipArt(library, viewModelScope) { playing || resting }
+
+    /** While the playhead is taken from place to place, and until it has come to rest. */
+    private var scrubbing by mutableStateOf(false)
+    private var coming: Job? = null
+    internal val art = ClipArt(library, viewModelScope) { playing || resting || scrubbing }
 
     /** What kind of film to make of it. */
     var film by mutableStateOf(FilmChoice())
@@ -101,7 +106,7 @@ class EditorViewModel(
     private var saveJob: Job? = null
 
     /** Counts the changes. Those up to [written] are on the disk. */
-    private var changes = 0
+    private var changes by mutableIntStateOf(0)
     @Volatile private var written = 0
 
     /** Held by whoever writes. */
@@ -120,6 +125,9 @@ class EditorViewModel(
 
     val selectedClip: ClipView? get() = view.clip(selected)
 
+    /** The tracks as the timeline has them, from top to bottom. */
+    val rows: List<TrackView> get() = view.tracks.asReversed()
+
     // --- Playback ---
 
     fun seek(frame: Long) {
@@ -131,6 +139,13 @@ class EditorViewModel(
         stopAt = null
         moveTo(frame)
         engine.seek(playhead)
+        // The preview needs the decoders for itself now, or it would fall behind the finger.
+        scrubbing = true
+        coming?.cancel()
+        coming = viewModelScope.launch {
+            delay(COME_TO_REST_MS)
+            scrubbing = false
+        }
     }
 
     /**
@@ -584,11 +599,21 @@ class EditorViewModel(
     var holds by mutableStateOf(emptySet<Hold>())
         private set
 
+    private val textSizes = LruCache<Triple<TextStyle, Int, Int>, Pair<Int, Int>>(TEXTS)
+
+    /** How much of the canvas a title takes. It is asked for with every step, and setting text takes a while. */
+    internal fun textSize(style: TextStyle): Pair<Int, Int>? {
+        val key = Triple(style, view.width, view.height)
+        return textSizes.get(key) ?: measureText(style, view.width, view.height)?.also { textSizes.put(key, it) }
+    }
+
     /** What [clip] covers of the canvas at the playhead, or null if it is not to be seen there. */
     fun boxOf(clip: ClipView): CanvasBox? {
+        // Read for whoever shows this: a key that only gets another place leaves the view as it was.
+        changes
         val at = timeline.originSample
         if (view.trackOf(clip.id)?.visible != true || at !in clip.startSample until clip.endSample) return null
-        val (width, height) = clip.style?.let { measureText(it, view.width, view.height) } ?: (0 to 0)
+        val (width, height) = clip.style?.let(::textSize) ?: (0 to 0)
         return session.outline(clip.id, at, width, height)
     }
 
@@ -636,7 +661,11 @@ class EditorViewModel(
     }
 
     /** Where [clip] was put for the moment at the playhead. */
-    fun placementOf(clip: ClipView): Placement = session.placementAt(clip.id, timeline.originSample) ?: clip.placement
+    fun placementOf(clip: ClipView): Placement {
+        // As in [boxOf].
+        changes
+        return session.placementAt(clip.id, timeline.originSample) ?: clip.placement
+    }
 
     fun setPlacement(placement: Placement) = merge(Command.SetPlacement(selected, placement, timeline.originSample))
 
@@ -746,7 +775,11 @@ class EditorViewModel(
     companion object {
         const val NONE = -1
         private const val SAVE_DELAY_MS = 500L
+        private const val COME_TO_REST_MS = 250L
         private const val STILL_HEIGHT = 720
+
+        /** So many titles are measured once and for all. */
+        private const val TEXTS = 64
 
         /** In thousandths of the canvas height. */
         private const val STICKER_SIZE = 250

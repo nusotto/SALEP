@@ -35,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,6 +54,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -64,6 +66,7 @@ import app.salep.editor.core.ProjectView
 import app.salep.editor.ui.label
 import app.salep.editor.ui.theme.Icons
 import app.salep.editor.ui.theme.Palette
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 @Composable
@@ -146,11 +149,13 @@ private fun TopBar(name: String, canExport: Boolean, onBack: () -> Unit, onExpor
 
 @Composable
 private fun Preview(vm: EditorViewModel, view: ProjectView, modifier: Modifier) {
+    val largest = remember { Largest() }
     Box(modifier.fillMaxWidth().background(Palette.Well), contentAlignment = Alignment.Center) {
         BoxWithConstraints(contentAlignment = Alignment.Center) {
             val ratio = view.width / view.height.toFloat()
             AndroidExternalSurface(
                 Modifier.aspectRatio(ratio, matchHeightConstraintsFirst = maxWidth / maxHeight > ratio),
+                surfaceSize = largest.of(IntSize(constraints.maxWidth, constraints.maxHeight), ratio),
             ) {
                 onSurface { surface, width, height ->
                     vm.setSurface(surface, width, height)
@@ -163,11 +168,33 @@ private fun Preview(vm: EditorViewModel, view: ProjectView, modifier: Modifier) 
     }
 }
 
+/**
+ * How large the engine draws a film: as large as there has ever been room for it. When the keyboard takes some of that,
+ * the system shows the picture smaller, and the window need not be opened again for every step the keyboard makes.
+ */
+internal class Largest {
+    private var ratio = 0f
+    private var size = IntSize.Zero
+
+    fun of(room: IntSize, ratio: Float): IntSize {
+        val now = if (room.width > room.height * ratio) {
+            IntSize((room.height * ratio).roundToInt(), room.height)
+        } else {
+            IntSize(room.width, (room.width / ratio).roundToInt())
+        }
+        if (ratio != this.ratio || now.width > size.width || now.height > size.height) size = now
+        this.ratio = ratio
+        return size
+    }
+}
+
 @Composable
 private fun Transport(vm: EditorViewModel, view: ProjectView) {
+    val canGoBack by remember(vm) { derivedStateOf { vm.playhead > 0 } }
+    val canGoOn by remember(vm, view.durationFrames) { derivedStateOf { vm.playhead < view.durationFrames } }
     Row(Modifier.fillMaxWidth().testTag("timecode bar").padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f)) { PlayheadTime(vm, view, Modifier.padding(start = 2.dp)) }
-        StepButton(Icons.StepBack, stringResource(R.string.playhead_back), vm.playhead > 0) { vm.seek(vm.playhead - 1) }
+        StepButton(Icons.StepBack, stringResource(R.string.playhead_back), canGoBack) { vm.seek(vm.playhead - 1) }
         IconButton(vm::togglePlay, enabled = view.durationFrames > 0) {
             Icon(
                 if (vm.playing) Icons.Pause else Icons.Play,
@@ -175,7 +202,7 @@ private fun Transport(vm: EditorViewModel, view: ProjectView) {
                 Modifier.size(30.dp),
             )
         }
-        StepButton(Icons.StepForward, stringResource(R.string.playhead_forward), vm.playhead < view.durationFrames) { vm.seek(vm.playhead + 1) }
+        StepButton(Icons.StepForward, stringResource(R.string.playhead_forward), canGoOn) { vm.seek(vm.playhead + 1) }
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End) {
             IconButton(vm::undo, enabled = view.canUndo) { Icon(Icons.Undo, stringResource(R.string.undo)) }
             IconButton(vm::redo, enabled = view.canRedo) { Icon(Icons.Redo, stringResource(R.string.redo)) }
@@ -228,7 +255,7 @@ private fun Toolbar(vm: EditorViewModel, view: ProjectView) {
             if (view.kindOf(clip) != Kind.Audio) {
                 Tool(Icons.Place, R.string.place, R.string.place) { vm.open(Panel.Place) }
                 Tool(Icons.Motion, R.string.motion, R.string.motion) { vm.open(Panel.Motion) }
-                val on = vm.isOnKey(clip)
+                val on by remember(vm, clip) { derivedStateOf { vm.isOnKey(clip) } }
                 Tool(if (on) Icons.KeyOn else Icons.Key, R.string.key, if (on) R.string.key_drop else R.string.key_put, onClick = vm::toggleKey)
             }
             if (view.kindOf(clip).isPicture) Tool(Icons.Crop, R.string.crop, R.string.crop) { vm.open(Panel.Crop) }

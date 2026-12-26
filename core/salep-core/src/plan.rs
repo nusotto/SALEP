@@ -1,8 +1,10 @@
 //! What to draw and what to play at a given moment. Preview and export both work from this.
 
 use crate::model::{Clip, Content, Crop, Kind, Project, TextStyle, Track};
+use crate::pick::HARDLY_ANYTHING_US;
 use crate::pose::{pose, Pose};
 use crate::retime::NORMAL_SPEED;
+use crate::stretch::LEEWAY;
 use crate::time::SAMPLE_RATE;
 use crate::transition::TransitionKind;
 
@@ -100,14 +102,18 @@ fn source_time(p: &Project, clip: &Clip, frame: i64) -> i64 {
 /// A clip that is about to come into the picture.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Arrival {
-    /// What it shows first.
+    /// Its first frame.
+    pub at: i64,
+    /// What it shows there.
     pub layer: Layer,
     /// How it comes in. Unless that is a plain cut, the clip before stays on for a while.
     pub kind: Option<TransitionKind>,
+    /// The clip before, if whoever has decoded that one is as good as there, as after a split.
+    pub follows: Option<u32>,
 }
 
 /// The clips that come into the picture within the next `within` frames, so that they can be
-/// ready in time.
+/// ready in time. The nearest comes first.
 pub fn upcoming(p: &Project, frame: i64, within: i64) -> Vec<Arrival> {
     let mut soon = Vec::new();
     for track in pictures(p) {
@@ -120,11 +126,26 @@ pub fn upcoming(p: &Project, frame: i64, within: i64) -> Vec<Arrival> {
             }
             if first > frame {
                 let kind = passage.map(|t| t.kind);
-                soon.extend(layer(p, track, i, first).map(|layer| Arrival { layer, kind }));
+                let follows = if kind.is_none() { follows(p, track, i) } else { None };
+                soon.extend(layer(p, track, i, first).map(|layer| Arrival {
+                    at: first,
+                    layer,
+                    kind,
+                    follows,
+                }));
             }
         }
     }
+    soon.sort_by_key(|arrival| arrival.at);
     soon
+}
+
+/// The clip before, if clip `i` goes on in the same file as good as where that one ends.
+fn follows(p: &Project, track: &Track, i: usize) -> Option<u32> {
+    let (before, clip) = (&track.clips[i.checked_sub(1)?], &track.clips[i]);
+    let same_file = matches!(clip.content, Content::Media { .. }) && before.content == clip.content;
+    let left_out = source_time(p, clip, clip.start) - source_time(p, before, before.end());
+    (same_file && (0..=HARDLY_ANYTHING_US).contains(&left_out)).then_some(before.id)
 }
 
 /// A rectangle in canvas pixels, turned about its centre by so many degrees clockwise.
@@ -212,6 +233,16 @@ impl Segment {
         self.source_in + ((self.lead + k) * self.speed as i64).div_euclid(1000)
     }
 
+    /// Which source sample the mixer asks for first when this sets in.
+    pub fn first_read(&self) -> i64 {
+        let begin = self.source_at(0);
+        if self.speed == NORMAL_SPEED {
+            begin
+        } else {
+            (begin - LEEWAY).max(0)
+        }
+    }
+
     /// How long `source` samples last.
     fn lasting(&self, source: i64) -> i64 {
         (source.max(0) * 1000).div_euclid(self.speed as i64)
@@ -269,6 +300,19 @@ pub fn segments(p: &Project) -> Vec<Segment> {
         }
     }
     all
+}
+
+/// The sounds that set in after `at`, and within so many samples. One that goes on where another
+/// ends, as after a split, is no new sound.
+pub fn starting(segments: &[Segment], at: i64, within: i64) -> impl Iterator<Item = &Segment> {
+    let goes_on = move |next: &Segment| {
+        let ends_there = |s: &Segment| {
+            (s.asset, s.speed, s.end(), s.source_at(s.len))
+                == (next.asset, NORMAL_SPEED, next.start, next.first_read())
+        };
+        next.speed == NORMAL_SPEED && segments.iter().any(ends_there)
+    };
+    segments.iter().filter(move |s| s.start > at && s.start <= at + within && !goes_on(s))
 }
 
 /// A fade of its own goes on into what a transition adds to a clip. The longer one counts.
@@ -553,13 +597,58 @@ mod tests {
         let clips =
             |frame, within| upcoming(&p, frame, within).iter().map(|a| a.layer.clip).collect::<Vec<_>>();
         assert!(clips(10, 15).is_empty());
-        assert_eq!(clips(21, 15), [b, c]);
+        assert_eq!(clips(21, 15), [c, b], "the nearest first, whichever track it is on");
         assert_eq!(clips(34, 15), [b]);
         assert!(clips(36, 15).is_empty());
         // Ready for its first frame, which is not the first one of the file.
         let soon = &upcoming(&p, 35, 1)[0];
         assert_eq!(soon.layer.source, LayerSource::Video { asset: v, target_us: 200_000 });
-        assert_eq!(soon.kind, None);
+        assert_eq!((soon.at, soon.kind, soon.follows), (36, None, None));
+    }
+
+    #[test]
+    fn a_clip_follows_the_one_before_if_hardly_anything_is_missing() {
+        // The first clip ends with frame 39 of a film with twenty a second. The second begins at
+        // frame `from` of the same or another one.
+        let two = |same: bool, from: i64| {
+            let mut p = project(fps(20));
+            let v = p.add_asset(Kind::Video, 10_000_000);
+            let w = p.add_asset(Kind::Video, 10_000_000);
+            let t = p.add_track(Kind::Video);
+            let a = p.put(v, t, 0);
+            p.run(TrimEnd { clip: a, at: p.at(40) }).unwrap();
+            let b = p.put(if same { v } else { w }, t, p.at(300));
+            p.run(TrimStart { clip: b, at: p.at(300 + from) }).unwrap();
+            p.run(MoveClip { clip: b, track: t, at: p.at(40) }).unwrap();
+            (p, a, b)
+        };
+        let follows = |p: &Project, a: u32, b: u32| {
+            let [soon] = &upcoming(p, 25, 20)[..] else { panic!("only one comes") };
+            assert_eq!(soon.layer.clip, b);
+            assert!(soon.follows.is_none_or(|before| before == a));
+            soon.follows.is_some()
+        };
+        for (same, from, expected) in [
+            (true, 40, true),
+            (true, 43, true),
+            (true, 44, false),
+            (true, 39, false),
+            (true, 0, false),
+            (false, 40, false),
+        ] {
+            let (p, a, b) = two(same, from);
+            assert_eq!(follows(&p, a, b), expected, "from {from} of the same film: {same}");
+        }
+        // The one before stays in the picture for a while.
+        let (mut p, a, b) = two(true, 40);
+        let transition = Some(Transition { kind: TransitionKind::Spin, len: 10 });
+        p.run(SetTransition { clip: b, transition }).unwrap();
+        assert!(!follows(&p, a, b));
+        // Twice as fast it ends earlier, but with the same frame.
+        let (mut p, a, b) = two(true, 40);
+        p.run(SetSpeed { clip: a, speed: 2000 }).unwrap();
+        assert_eq!(p.span(a), (0, 20, 0));
+        assert!(follows(&p, a, b));
     }
 
     fn rect(x: f32, y: f32, w: f32, h: f32) -> Quad {
@@ -629,6 +718,31 @@ mod tests {
         assert_eq!(q, rect(350.0, 850.0, 300.0, 100.0));
         let fine = place((1000, 1000), (600, 200), low);
         assert_eq!(fine.shrink(2.0), q, "drawn with twice the detail, it looks the same");
+    }
+
+    #[test]
+    fn sounds_that_set_in_soon_are_known() {
+        let sound = |clip: u32, start: i64, source_in: i64| {
+            let (asset, len, speed, lead) = (1, 1000, 1000, 0);
+            Segment { clip, asset, start, len, source_in, speed, lead, volume: 500, fade_in: 0, fade_out: 0 }
+        };
+        let soon = |segments: &[Segment], at: i64| -> Vec<u32> {
+            starting(segments, at, 500).map(|s| s.clip).collect()
+        };
+        let apart = [sound(1, 0, 0), sound(2, 2000, 7000), sound(3, 2000, 0)];
+        for (at, expected) in
+            [(-1, &[1][..]), (0, &[]), (1499, &[]), (1500, &[2, 3]), (1999, &[2, 3]), (2000, &[])]
+        {
+            assert_eq!(soon(&apart, at), expected, "from {at}");
+        }
+        // The second goes on where the first ends, the third does not.
+        let next = [sound(1, 0, 0), sound(2, 1000, 1000), sound(3, 1000, 1001)];
+        assert_eq!(soon(&next, 900), [3]);
+        let other = [sound(1, 0, 0), Segment { asset: 2, ..sound(2, 1000, 1000) }];
+        assert_eq!(soon(&other, 900), [2]);
+        // At another speed every sound has a beginning of its own.
+        let faster = [sound(1, 0, 0), Segment { speed: 2000, ..sound(2, 1000, 1000) }];
+        assert_eq!(soon(&faster, 900), [2]);
     }
 
     #[test]

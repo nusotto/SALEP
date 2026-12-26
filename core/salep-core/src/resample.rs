@@ -2,10 +2,13 @@
 
 use std::f64::consts::PI;
 
+use crate::lanes::add_product;
 use crate::time::SAMPLE_RATE;
 
 /// Filter length in input samples when not reducing the rate.
 const TAPS: usize = 32;
+/// How many sums are kept for each side. Filters are as long as so many, or a multiple of it.
+const LANES: usize = 8;
 
 /// A polyphase windowed-sinc converter. The position in the source is a pair of integers, so a
 /// long file neither drifts nor changes pitch.
@@ -31,7 +34,7 @@ impl Resampler {
         let g = gcd(rate, SAMPLE_RATE as usize);
         let (phases, step) = (SAMPLE_RATE as usize / g, rate / g);
         let stretch = (step as f64 / phases as f64).max(1.0);
-        let taps = ((TAPS as f64 * stretch).ceil() as usize).next_multiple_of(2);
+        let taps = ((TAPS as f64 * stretch).ceil() as usize).next_multiple_of(LANES);
         let filter = if phases == step { Vec::new() } else { design(phases, taps, stretch) };
         let mut r = Self {
             channels: channels.max(1),
@@ -83,12 +86,7 @@ impl Resampler {
     fn drain(&mut self, out: &mut Vec<f32>, limit: u64) {
         while self.index + self.taps <= self.held.len() && self.produced < limit {
             let weights = &self.filter[self.phase * self.taps..][..self.taps];
-            let mut sum = [0f32; 2];
-            for (w, s) in weights.iter().zip(&self.held[self.index..]) {
-                sum[0] += w * s[0];
-                sum[1] += w * s[1];
-            }
-            out.extend(sum);
+            out.extend(weigh(weights, &self.held[self.index..]));
             self.produced += 1;
             self.phase += self.step;
             self.index += self.phase / self.phases;
@@ -98,6 +96,18 @@ impl Resampler {
         self.held.drain(..used);
         self.index -= used;
     }
+}
+
+/// The sum of `samples`, each times its weight. There are whole lanes of weights.
+fn weigh(weights: &[f32], samples: &[[f32; 2]]) -> [f32; 2] {
+    let mut sums = [[0.0; LANES]; 2];
+    for (w, s) in weights.chunks_exact(LANES).zip(samples.chunks_exact(LANES)) {
+        for i in 0..LANES {
+            sums[0][i] = add_product(sums[0][i], w[i], s[i][0]);
+            sums[1][i] = add_product(sums[1][i], w[i], s[i][1]);
+        }
+    }
+    sums.map(|lanes| lanes.iter().sum())
 }
 
 /// One row of weights per phase, each adding up to one.
@@ -180,6 +190,28 @@ mod tests {
             let peak = out[20_000..60_000].iter().fold(0f32, |m, v| m.max(v.abs()));
             assert!((peak - 16_000.0 / 32_768.0).abs() < 0.01, "{rate}: peak {peak}");
             assert!(out.chunks(2).all(|s| s[0] == s[1]));
+        }
+    }
+
+    #[test]
+    fn every_weight_counts() {
+        // Rates that need filters of different lengths.
+        for rate in [22_050, 44_100, 64_000, 88_200, 96_000] {
+            let input: Vec<i16> =
+                (0..4000).map(|i| ((i * 7919 + i * i * 31) % 60_000 - 30_000) as i16).collect();
+            let mut r = Resampler::new(rate, 2);
+            let mut out = Vec::new();
+            r.push(&input, &mut out);
+            assert!(out.len() > 1000);
+            let mut source = vec![0.0; r.taps - 2];
+            source.extend(input.iter().map(|v| f64::from(*v) / 32_768.0));
+            for (i, heard) in out.iter().enumerate() {
+                let (n, side) = (i / 2 * r.step, i % 2);
+                let weights = &r.filter[n % r.phases * r.taps..][..r.taps];
+                let samples = source[n / r.phases * 2 + side..].iter().step_by(2);
+                let sum: f64 = weights.iter().zip(samples).map(|(w, s)| f64::from(*w) * s).sum();
+                assert!((f64::from(*heard) - sum).abs() < 1e-6, "{rate}, value {i}: {heard} for {sum}");
+            }
         }
     }
 

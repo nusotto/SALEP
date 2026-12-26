@@ -9,6 +9,7 @@ import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.Process
 import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -18,8 +19,11 @@ import app.salep.editor.core.FrameRate
 import app.salep.editor.core.Placement
 import app.salep.editor.core.TextStyle
 import app.salep.editor.media.NativeEngine
+import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.random.Random
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -32,13 +36,16 @@ import org.junit.runner.RunWith
 class PreviewTest {
     private val thread = HandlerThread("pictures").apply { start() }
     private val picture = AtomicReference<Bitmap?>()
+    private val numbers = CopyOnWriteArrayList<Int>()
     private val screen = ImageReader.newInstance(WIDTH, HEIGHT, PixelFormat.RGBA_8888, 3).apply {
         setOnImageAvailableListener({ reader ->
             reader.acquireLatestImage()?.use { image ->
                 val plane = image.planes[0]
                 val bitmap = Bitmap.createBitmap(plane.rowStride / 4, HEIGHT, Bitmap.Config.ARGB_8888)
                 bitmap.copyPixelsFromBuffer(plane.buffer)
-                picture.set(Bitmap.createBitmap(bitmap, 0, 0, WIDTH, HEIGHT))
+                val shown = Bitmap.createBitmap(bitmap, 0, 0, WIDTH, HEIGHT)
+                numbers += shown.number()
+                picture.set(shown)
             }
         }, Handler(thread.looper))
     }
@@ -67,8 +74,10 @@ class PreviewTest {
     @After
     fun release() {
         main { engine.release() }
+        // The last picture may still be looked at.
+        thread.quitSafely()
+        thread.join()
         screen.close()
-        thread.quit()
     }
 
     @Test
@@ -86,16 +95,130 @@ class PreviewTest {
         assertEquals(20L, main { engine.frame })
     }
 
+    /** Leads a finger through [places] faster than anything can be decoded, and then to [frame]. */
+    private fun scrub(places: List<Long>, frame: Long, number: Int) {
+        for (place in places) {
+            main { engine.seek(place) }
+            Thread.sleep(8)
+        }
+        main { engine.seek(frame) }
+        waitFor("frame $frame shows picture $number") { picture.get()?.number() == number }
+        // Nothing that was left on the way comes after it.
+        Thread.sleep(200)
+        assertEquals("frame $frame", number, picture.get()?.number())
+    }
+
+    @Test
+    fun aFastFingerEndsOnTheExactFrame() {
+        val p = project(320, 180, FrameRate(30, 1))
+        p.put("counter.mp4", 0)
+        show(p)
+        val finger = Random(1)
+        for (frame in listOf(88L, 3, 61, 47, 12)) {
+            scrub(List(40) { finger.nextLong(90) }, frame, (frame * 25 / 30).toInt())
+        }
+    }
+
+    /** There are more files than decoders, and it does not stay long enough to open any of them. */
+    @Test
+    fun aFastFingerCrossesManyFiles() {
+        val p = project(320, 180, FrameRate(25, 1))
+        repeat(8) { p.put("counter.mp4", 80L * it, copy = "counter$it.mp4") }
+        show(p)
+        val finger = Random(2)
+        for ((file, number) in listOf(7 to 40, 0 to 12, 3 to 74, 4 to 0)) {
+            scrub(List(40) { 80 * finger.nextLong(8) + finger.nextLong(75) }, 80L * file + number, number)
+        }
+    }
+
+    /** As when the phone is locked while the finger is still on the timeline. */
+    @Test
+    fun theScreenMayGoWhileTheEngineIsBusy() {
+        val p = project(320, 180, FrameRate(25, 1))
+        p.put("counter.mp4", 0)
+        show(p)
+        for (frame in listOf(70L, 5, 62, 13, 41)) {
+            main {
+                engine.seek(frame)
+                engine.setSurface(null, 0, 0)
+                engine.setSurface(screen.surface, WIDTH, HEIGHT)
+            }
+        }
+        waitFor("the last place") { picture.get()?.number() == 41 }
+        // The project is closed on the way to the next one.
+        main { engine.seek(74) }
+    }
+
     @Test
     fun playingKeepsTime() {
         // A title costs nothing to decode, so this measures the clock and not the device.
         val p = project(320, 180, FrameRate(30, 1))
         p.apply(Command.InsertText(TextStyle("Salep"), null, 0))
         show(p)
+        playAndCompare(3L..75)
+    }
+
+    /**
+     * The speaker is the clock, so if it has to wait for a sound the picture waits as well. There is no screen here:
+     * drawing takes an emulator so long that the sounds would have no time left.
+     */
+    @Test
+    fun aSoundThatSetsInDoesNotHoldThePicture() {
+        val p = project(320, 180, FrameRate(30, 1))
+        val title = p.apply(Command.InsertText(TextStyle("Salep"), null, 0))!!
+        p.apply(Command.TrimEnd(title, p.rate.frameToSample(300)))
+        // Each from a file of its own, and so short that it is the opening that takes long.
+        for (frame in listOf(75L, 135, 195, 255)) {
+            val sound = p.put("click.mp3", frame, copy = "click$frame.mp3")
+            p.apply(Command.TrimEnd(sound, p.rate.frameToSample(frame + 3)))
+        }
+        main {
+            engine = NativeEngine(context)
+            engine.setProject(p)
+        }
+        playAndCompare(30L..285)
+    }
+
+    /**
+     * The priorities of the threads the engine may have started, by thread. The lower, the sooner it is their turn.
+     * A thread that calls into Java goes by a number from then on.
+     */
+    private fun priorities(): Map<Int, Int> = File("/proc/self/task").listFiles().orEmpty().mapNotNull { task ->
+        // Any of them may be gone by now.
+        runCatching {
+            val (id, name) = task.name.toInt() to File(task, "comm").readText().trim()
+            if (Regex("salep-.*|Thread-.*").matches(name)) id to Process.getThreadPriority(id) else null
+        }.getOrNull()
+    }.toMap()
+
+    @Test
+    fun soundGoesBeforeThePictureAndThePictureBeforeTheRest() {
+        val p = project(320, 180, FrameRate(25, 1))
+        for (i in 0..3) p.put("counter.mp4", 100L * i, copy = "counter$i.mp4")
+        val others = priorities().keys
+        show(p)
+        val seen = mutableMapOf<Int, Int>()
+        // Files are opened and closed by threads that come and go. Only the one that draws stays.
+        val lasting = (0..3).map { i ->
+            main { engine.seek(100L * i + 10) }
+            waitFor("clip $i") {
+                seen += priorities() - others
+                picture.getAndSet(null)?.number() == 10
+            }
+            (priorities() - others).keys
+        }.reduce(Set<Int>::intersect)
+        assertEquals("the picture", listOf(Process.THREAD_PRIORITY_DISPLAY), lasting.map(seen::get))
+        assertEquals("files", setOf(Process.THREAD_PRIORITY_DEFAULT), (seen - lasting).values.toSet())
         main { engine.play() }
-        waitFor("running") { main { engine.frame } > 2 }
+        waitFor("the sound") { Process.THREAD_PRIORITY_AUDIO in (priorities() - others - seen.keys).values }
+    }
+
+    /** Plays through these frames, at 30 a second, and compares their time with that of the system. */
+    private fun playAndCompare(frames: LongRange) {
+        main { engine.play() }
+        waitFor("running") { main { engine.frame } >= frames.first }
         val (from, since) = main { engine.frame } to SystemClock.elapsedRealtime()
-        waitFor("nearly done") { main { engine.frame } >= 75 }
+        waitFor("nearly done") { main { engine.frame } >= frames.last }
         val (to, now) = main { engine.frame } to SystemClock.elapsedRealtime()
         val seconds = (to - from) / 30.0
         assertTrue("$seconds s of film took ${now - since} ms", (now - since) / 1000.0 in seconds - 0.25..seconds + 0.25)
@@ -115,6 +238,53 @@ class PreviewTest {
         waitFor("the end") { !main { engine.playing } }
         assertEquals(90L, main { engine.frame })
         waitFor("the last picture stays") { picture.get()?.number() == 74 }
+    }
+
+    /** Goes to every place in [film], a list of the number at each frame, and then plays all of it. */
+    private fun showAndPlay(p: EditorSession, film: List<Int>, places: List<Int>) {
+        show(p)
+        for (frame in places + 0) {
+            main { engine.seek(frame.toLong()) }
+            waitFor("frame $frame shows picture ${film[frame]}") { picture.get()?.number() == film[frame] }
+        }
+        numbers.clear()
+        main { engine.play() }
+        waitFor("the end", seconds = 60) { !main { engine.playing } }
+        assertEquals(film.size.toLong(), main { engine.frame })
+        waitFor("the last picture stays") { picture.get()?.number() == film.last() }
+        // Not all of them if the device is slow, but none that was cut out and none from before a cut.
+        assertEquals(numbers.sortedBy { film.indexOf(it) }, numbers.toList())
+        assertTrue("$numbers", film.containsAll(numbers))
+    }
+
+    @Test
+    fun jumpCutsShowTheRightPictures() {
+        val p = project(320, 180, FrameRate(25, 1))
+        var clip = p.put("counter.mp4", 0)
+        val track = p.state.value.trackOf(clip)!!.id
+        for (cut in listOf(12L, 24, 36)) {
+            val rest = p.apply(Command.Split(clip, p.rate.frameToSample(cut)))!!
+            p.apply(Command.TrimStart(rest, p.rate.frameToSample(cut + 10)))
+            p.apply(Command.MoveClip(rest, track, p.rate.frameToSample(cut)))
+            clip = rest
+        }
+        showAndPlay(p, List(45) { it + 10 * (it / 12) }, places = listOf(36, 35, 24, 23, 12, 11, 44))
+    }
+
+    /** More files than there are decoders. */
+    @Test
+    fun manyFilesInASecondAllAppear() {
+        val p = project(320, 180, FrameRate(25, 1))
+        var track: Int? = null
+        repeat(8) { file ->
+            val start = 100L * file + 9 * file
+            val clip = p.put("counter.mp4", 100L * file, copy = "counter$file.mp4")
+            p.apply(Command.TrimStart(clip, p.rate.frameToSample(start)))
+            p.apply(Command.TrimEnd(clip, p.rate.frameToSample(start + 5)))
+            track = track ?: p.state.value.trackOf(clip)!!.id
+            p.apply(Command.MoveClip(clip, track, p.rate.frameToSample(5L * file)))
+        }
+        showAndPlay(p, List(40) { it + 4 * (it / 5) }, places = List(8) { 5 * it })
     }
 
     @Test

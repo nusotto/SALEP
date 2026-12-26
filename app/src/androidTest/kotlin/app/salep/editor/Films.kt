@@ -35,16 +35,16 @@ fun shell(command: String): String {
 }
 
 /** Copies a test file to where the app can open it. */
-fun file(name: String): Uri {
-    val copy = File(context.cacheDir, name)
+fun file(name: String, copy: String = name): Uri {
+    val to = File(context.cacheDir, copy)
     InstrumentationRegistry.getInstrumentation().context.assets.open(name).use { from ->
-        copy.outputStream().use { from.copyTo(it) }
+        to.outputStream().use { from.copyTo(it) }
     }
-    return Uri.fromFile(copy)
+    return Uri.fromFile(to)
 }
 
-fun open(name: String): Asset {
-    val asset = runBlocking { DeviceLibrary(context).open(file(name)) }
+fun open(name: String, copy: String = name): Asset {
+    val asset = runBlocking { DeviceLibrary(context).open(file(name, copy)) }
     assertNotNull("$name can be read", asset)
     return asset!!
 }
@@ -53,9 +53,9 @@ fun open(name: String): Asset {
 fun project(width: Int, height: Int, rate: FrameRate) =
     EditorSession.create("test", width, height, rate).apply { apply(Command.SetMagnet(false)) }
 
-/** Adds a file to the project and puts it at a frame. Returns the clip. */
-fun EditorSession.put(name: String, frame: Long): Int {
-    val asset = apply(Command.AddAsset(open(name)))!!
+/** Adds a file to the project, or a [copy] of it, and puts it at a frame. Returns the clip. */
+fun EditorSession.put(name: String, frame: Long, copy: String = name): Int {
+    val asset = apply(Command.AddAsset(open(name, copy)))!!
     return apply(Command.InsertMedia(asset, null, rate.frameToSample(frame)))!!
 }
 

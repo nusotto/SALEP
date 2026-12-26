@@ -32,6 +32,12 @@ rustup toolchain install
 
 Rust çekirdeğini Gradle kendisi derler. APK `app/build/outputs/apk/debug` altına çıkar.
 
+Akıcılığı bu derlemeyle ölçme: arayüz debug derlemesinde belirgin biçimde yavaştır. Yayın sürümünü kur ve takıldığını gördüğün işi yaparken günlüğe bak. Önizlemede 0,1 saniyeden uzun süren her resim orada saniyede en çok bir satır olarak görünür:
+
+```bash
+adb logcat -s Salep
+```
+
 Yayın sürümünü (`assembleRelease`) kendi anahtarınla imzalaman gerekir. Bunu GitHub'da yapan akış aşağıda.
 
 ## Sürüm yayımlama
@@ -90,7 +96,7 @@ app                Arayüz, dosya seçme, kayıt, ön plan hizmeti.
 
 **Hız kesirsiz saklanır.** Klip hızı binde olarak, kaynaktaki yer de ondan hesaplanarak tutulur. Hızlandırılmış bir klibi bölsen de iki yarı, bölünmemiş klibin tam olarak aynı karelerini gösterir.
 
-Ayrıntılar: [ilk tasarım](docs/superpowers/specs/2026-12-24-salep-editor-design.md), [klip araçları, hareket ve mıknatıs](docs/superpowers/specs/2026-12-25-salep-clip-tools-design.md), [katmanlar](docs/superpowers/specs/2026-12-25-salep-layers-design.md).
+Ayrıntılar: [ilk tasarım](docs/superpowers/specs/2026-12-24-salep-editor-design.md), [klip araçları, hareket ve mıknatıs](docs/superpowers/specs/2026-12-25-salep-clip-tools-design.md), [katmanlar](docs/superpowers/specs/2026-12-25-salep-layers-design.md), [akıcılık](docs/superpowers/specs/2026-12-25-salep-smoothness-design.md).
 
 Gömülü fontların hepsi SIL Open Font License ile gelir. Lisans metinleri fontların yanında, `app/src/main/assets/fonts` içindedir.
 
@@ -102,6 +108,8 @@ Gömülü fontların hepsi SIL Open Font License ile gelir. Lisans metinleri fon
 - Geçiş, kliplerin kırpılmış kısmını gösterir. O kısım yoksa ilk ya da son kare donar. Bölünüp hiç kırpılmamış bir klibin iki yarısı arasında çapraz geçiş ve silme görünmez, çünkü iki yanda aynı görüntü sürer.
 - Geçiş sırasında iki video birden çözülür. Yavaş telefonlarda önizleme o anda kare atlayabilir; çıktı hiç kare atlamaz.
 - Hızlandırılmış videoda çözülecek kare de artar. 10×'e yaklaşınca önizleme kare atlayabilir; çıktı atlamaz.
+- Parmağın hızla giderken önizleme, tam kare yetişmezse ona en yakın hazır kareyi gösterebilir. Durunca ve kare kare ilerlerken hep tam kareyi görürsün.
+- İki kattan fazla büyüttüğün fotoğraf önizlemede çıktıdakinden yumuşak görünebilir.
 - Kesimin geçiş olan ucunda giriş ya da çıkış animasyonu oynamaz.
 - Çizelgedeki kareler en yakın anahtar kareden gelir, tam o anı göstermeyebilir; kırpmayı ve aynayı da göstermez. Kesin görüntü önizlemededir.
 - Yeni sürümle kaydedilen projeyi eski sürüm açmaz, "güncelle" der. Eski projeler yeni sürümde açılır ve mıknatıs onlarda kapalı gelir.

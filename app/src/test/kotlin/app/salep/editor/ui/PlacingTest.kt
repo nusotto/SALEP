@@ -20,7 +20,9 @@ import app.salep.editor.core.TextStyle
 import app.salep.editor.core.TrackFlag
 import app.salep.editor.ui.editor.EditorViewModel
 import app.salep.editor.ui.editor.Panel
+import app.salep.editor.ui.editor.PreviewFrame
 import app.salep.editor.ui.editor.Stage
+import app.salep.editor.ui.theme.SalepTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -220,6 +222,35 @@ class PlacingTest : EditorBench() {
         assertEquals(40L, vm.playhead)
         compose.onNodeWithContentDescription("Önceki anahtar kare").performClick()
         assertEquals(10L, vm.playhead)
+    }
+
+    @Test
+    fun `the panel follows the key it changes`() {
+        val id = insert(media(Kind.Video))
+        session.apply(Command.SetKey(id, 0, true))
+        show()
+        compose.runOnIdle { vm.select(id) }
+        press("Yerleşim")
+        slider("Yatay konum").slideTo(200f)
+        slider("Dikey konum").slideTo(-300f)
+        assertEquals(Placement(700, 200), session.placementAt(id, 0))
+    }
+
+    @Test
+    fun `the frame follows a picture with a key`() {
+        val id = insert(media(Kind.Video))
+        session.apply(Command.SetKey(id, 0, true))
+        vm = EditorViewModel(session, engine, Shelf()) {}
+        val tracks = Watched(view.tracks)
+        compose.setContent { SalepTheme { PreviewFrame(vm, view.copy(tracks = tracks)) } }
+        compose.runOnIdle { vm.select(id) }
+        draw()
+        tracks.looks = 0
+        draw()
+        assertEquals("all is as it was", 0, tracks.looks)
+        compose.runOnIdle { vm.setPlacement(Placement(700, 200)) }
+        draw()
+        assertTrue("it has moved", tracks.looks > 0)
     }
 
     @Test

@@ -110,14 +110,41 @@ class TimelineState {
     fun samples(px: Float): Long = (px * samplesPerPx).roundToLong()
 
     /**
+     * Which of [clips] are in sight or within [beyond] pixels of that, by their places in the list.
+     * They follow one another, as they do on a track. One that a finger holds always counts, or the
+     * finger would lose it.
+     */
+    fun inSight(clips: List<ClipView>, beyond: Int): List<Int> {
+        val from = shownSample - (width / 2 + beyond) * samplesPerPx
+        val to = shownSample + (width - width / 2 + beyond) * samplesPerPx
+        val first = clips.binarySearch { if (it.endSample <= from) -1 else 1 }.inv()
+        val end = clips.binarySearch { if (it.startSample < to) -1 else 1 }.inv()
+        val held = listOfNotNull(clipDrag?.clip, trim?.clip).map { id -> clips.indexOfFirst { it.id == id } }
+        return ((first until end) + held.filter { it >= 0 && it !in first until end }).sorted()
+    }
+
+    /**
      * The start or end of a clip, or one of the [keys], within [reach] of [sample]. None once frames
      * are wider than that, because then each of them is easy enough to hit.
      */
     fun cutNear(sample: Long, view: ProjectView, keys: List<Long> = emptyList()): Long? {
         val reach = samples(reach)
         if (view.rate.frameToSample(1) >= reach) return null
-        return view.tracks.flatMap { it.clips }.flatMap { listOf(it.startSample, it.endSample) }.plus(keys)
-            .minByOrNull { abs(it - sample) }?.takeIf { abs(it - sample) <= reach }
+        // Asked for every step of a finger, so it makes no lists.
+        var nearest = 0L
+        var gap = Long.MAX_VALUE
+        fun consider(at: Long) {
+            if (abs(at - sample) < gap) {
+                nearest = at
+                gap = abs(at - sample)
+            }
+        }
+        for (track in view.tracks) for (clip in track.clips) {
+            consider(clip.startSample)
+            consider(clip.endSample)
+        }
+        keys.forEach(::consider)
+        return nearest.takeIf { gap <= reach }
     }
 
     /** Whether every clip is where the project has it, and not under a finger. */

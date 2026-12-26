@@ -6,6 +6,7 @@ pub mod probe;
 pub mod sound;
 pub mod window;
 
+mod background;
 mod scene;
 mod speaker;
 mod still;

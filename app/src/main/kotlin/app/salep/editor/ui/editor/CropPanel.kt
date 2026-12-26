@@ -19,12 +19,14 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -45,11 +47,14 @@ import app.salep.editor.R
 import app.salep.editor.core.Asset
 import app.salep.editor.core.ClipView
 import app.salep.editor.core.Crop
+import app.salep.editor.core.Kind
 import app.salep.editor.ui.theme.Palette
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 
 /** The sides of a crop that a finger has hold of; all of them move the whole. */
 internal enum class Side { Left, Top, Right, Bottom }
@@ -120,6 +125,8 @@ internal fun Crop.dragged(sides: Set<Side>, dx: Float, dy: Float, ratio: Float?)
     return Rect(corner, Size(width, height)).asCrop()
 }
 
+private const val PATIENCE_MS = 150L
+
 private val shapes = listOf(1 to 1, 9 to 16, 4 to 5, 3 to 4, 4 to 3, 16 to 9)
 
 /** Cuts a part out of the picture, which the preview above shows at once. */
@@ -133,8 +140,7 @@ fun CropPanel(vm: EditorViewModel, clip: ClipView, asset: Asset, modifier: Modif
         PanelHead(R.string.crop, vm::closePanel) {
             TextButton({ chosen = null; vm.setCrop(Crop()); vm.settle() }, enabled = clip.crop != Crop()) { Text(stringResource(R.string.reset)) }
         }
-        val us = clip.sourceUsAt(vm.timeline.originSample.coerceIn(clip.startSample, clip.endSample - 1))
-        val still by produceState<ImageBitmap?>(null, asset.id, us) { value = vm.still(asset, us)?.asImageBitmap() }
+        val still by stillAt(vm, clip, asset)
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp), Alignment.Center) {
             val shape = wide / high.toFloat()
             Field(
@@ -155,6 +161,30 @@ fun CropPanel(vm: EditorViewModel, clip: ClipView, asset: Asset, modifier: Modif
                 vm.setCrop(largest(ratio(it)!!))
                 vm.settle()
             }
+        }
+    }
+}
+
+/**
+ * What [asset] shows at the playhead. One is fetched at a time, the first at once and any other when
+ * the playhead has come to rest: a whole picture takes the decoders longer than a finger stays.
+ */
+@Composable
+private fun stillAt(vm: EditorViewModel, clip: ClipView, asset: Asset): State<ImageBitmap?> {
+    val now by rememberUpdatedState(clip)
+    return produceState(null, vm, asset.id) {
+        var patience = 0L
+        snapshotFlow {
+            when {
+                vm.playing -> null
+                asset.kind == Kind.Image -> 0L
+                else -> now.sourceUsAt(vm.timeline.originSample.coerceIn(now.startSample, now.endSample - 1))
+            }
+        }.collectLatest { us ->
+            if (us == null) return@collectLatest
+            delay(patience)
+            patience = PATIENCE_MS
+            value = vm.still(asset, us)?.asImageBitmap()
         }
     }
 }
