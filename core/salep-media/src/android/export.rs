@@ -69,7 +69,7 @@ pub fn export(
         }
         scene.draw(p, target.shown(frame), target.size(), &|| true);
         let step = scene.show(&screen, Some(rate.frame_to_ns(frame))).and_then(|()| {
-            scene.look_ahead(p, target.shown(frame));
+            scene.look_ahead(p, target.shown(frame), true);
             picture.drain(&mut film, 0)?;
             match &mut sound {
                 Some(sound) => sound.fill(&mut film, target.sound_until(frame), end),

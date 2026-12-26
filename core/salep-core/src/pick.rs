@@ -4,6 +4,8 @@ use crate::time::PTS_SLACK_US;
 
 /// Beyond this it is quicker to seek than to decode every frame in between.
 const MAX_CATCH_UP_US: i64 = 1_500_000;
+/// Nobody sees that so much is left out while it is decoded.
+pub const HARDLY_ANYTHING_US: i64 = 150_000;
 
 /// Walks through decoded frames `(pts, T)` and hands out the newest one that is due.
 pub struct FramePicker<T> {
@@ -38,9 +40,20 @@ impl<T> FramePicker<T> {
 
     /// Whether `target_us` cannot be reached well by reading on.
     pub fn needs_seek(&self, target_us: i64) -> bool {
-        let Some(from) = self.shown_from else { return false };
-        let reached = self.ahead.as_ref().map_or(from, |(pts, _)| *pts).max(self.sought);
-        target_us < from || (!self.ended && target_us > reached + MAX_CATCH_UP_US)
+        let (Some(from), Some(reached)) = (self.shown_from, self.reached()) else { return false };
+        target_us < from || (!self.ended && target_us > reached.max(self.sought) + MAX_CATCH_UP_US)
+    }
+
+    /// Up to where everything has been decoded.
+    fn reached(&self) -> Option<i64> {
+        self.ahead.as_ref().map(|(pts, _)| *pts).or(self.shown_from)
+    }
+
+    /// How much has to be decoded before `target_us` is there, not counting what goes unnoticed.
+    /// `None` if that takes a seek.
+    pub fn way_to(&self, target_us: i64) -> Option<i64> {
+        let left_out = if self.ended { 0 } else { target_us - self.reached()? };
+        (!self.needs_seek(target_us)).then(|| (left_out - HARDLY_ANYTHING_US).max(0))
     }
 
     /// The frame to put on screen for `target_us`, or `None` to keep the current one.
@@ -179,6 +192,28 @@ mod tests {
         assert!(picker.needs_seek(4_000_000));
         assert_eq!(picker.reset(0), Some(31), "the frame read ahead must be given back");
         assert!(!picker.needs_seek(0));
+    }
+
+    #[test]
+    fn the_way_is_as_long_as_what_is_left_out() {
+        let mut search = Search { picker: FramePicker::new(), next: 50, skipped: Vec::new() };
+        assert_eq!(search.picker.way_to(at(50)), None, "nothing has been decoded yet");
+        assert_eq!(search.go(50, i64::MAX), (Some(50), true));
+        // Frame 51 has been decoded as well.
+        for (n, way) in [
+            (49, None),
+            (50, Some(0)),
+            (51, Some(0)),
+            (54, Some(0)),
+            (55, Some(10_000)),
+            (71, Some(650_000)),
+            (89, None),
+        ] {
+            assert_eq!(search.picker.way_to(at(n)), way, "to {n}");
+        }
+        // After the last frame there is nothing left to decode.
+        assert_eq!(search.picker.pick(at(60), || Ok::<_, ()>(None), |_| (), || true), Ok(Some(51)));
+        assert_eq!(search.picker.way_to(at(1000)), Some(0));
     }
 
     #[test]

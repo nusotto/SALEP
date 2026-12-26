@@ -48,15 +48,15 @@ impl VideoDecoder {
         })
     }
 
-    /// Whether `target_us` comes up by simply decoding on.
-    pub fn reaches(&self, target_us: i64) -> bool {
-        !self.fresh && !self.picker.needs_seek(target_us)
+    /// How much has to be decoded before `target_us` comes up, see [`FramePicker::way_to`].
+    pub fn way_to(&self, target_us: i64) -> Option<i64> {
+        self.picker.way_to(target_us)
     }
 
     /// The picture for `target_us`, or `None` if the last one still stands. Once `go_on` says no it
     /// may be one on the way there, see [`FramePicker::pick`].
     pub fn frame(&mut self, target_us: i64, go_on: &dyn Fn() -> bool) -> Result<Option<Image>> {
-        if !self.reaches(target_us) {
+        if self.fresh || self.picker.needs_seek(target_us) {
             self.picker.reset(target_us);
             self.feed.seek(target_us)?;
             self.fresh = false;

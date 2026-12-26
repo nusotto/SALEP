@@ -3,7 +3,7 @@
 use std::ffi::c_void;
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::ptr::{null, null_mut};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use glow::HasContext;
@@ -29,8 +29,11 @@ const MAX_PICTURES: usize = 8;
 /// How many of either are opened at once. A fast finger passes more clips than that, and what it
 /// has started has to be finished.
 const MAX_LOADING: usize = 3;
-/// How long before a cut the next clip gets ready, in frames.
-const LOOK_AHEAD: i64 = 15;
+/// How many decoders stay open that no clip needs now. The next one may go on with them, but they
+/// take a lot of memory.
+const MAX_IDLE: usize = 2;
+/// How long before it comes into the picture a clip gets ready.
+const LOOK_AHEAD_US: i64 = 1_000_000;
 /// Every device can handle textures of this size.
 const MAX_TEXTURE: u32 = 4096;
 
@@ -74,8 +77,12 @@ struct Shown {
     buffer: (u32, u32),
 }
 
+/// As long as this is kept, a decoder may take its time to get to its place in the background. After
+/// that it comes as it is.
+type Leisure = Arc<()>;
+
 enum Decoder {
-    Loading(Loading<(VideoDecoder, Option<Image>)>),
+    Loading(Loading<(VideoDecoder, Option<Image>)>, Option<Leisure>),
     Ready(VideoDecoder),
     Failed,
 }
@@ -88,11 +95,19 @@ struct Video {
     texture: glow::Texture,
     shown: Option<Shown>,
     used: u64,
+    /// It has not been in the picture yet, so nobody misses it if it cannot be had.
+    ahead: bool,
 }
 
 impl Video {
     fn loading(&self) -> bool {
-        matches!(self.decoder, Decoder::Loading(_))
+        matches!(self.decoder, Decoder::Loading(..))
+    }
+
+    fn hurry(&mut self) {
+        if let Decoder::Loading(_, leisure) = &mut self.decoder {
+            *leisure = None;
+        }
     }
 }
 
@@ -237,31 +252,25 @@ impl Scene {
         }
     }
 
-    /// Gets the clips ready that come into the picture soon.
-    pub fn look_ahead(&mut self, p: &Project, frame: i64) {
-        let soon = upcoming(p, frame, LOOK_AHEAD);
-        if soon.is_empty() {
-            return;
-        }
-        let mut busy: Vec<u32> = layers(p, frame).iter().flat_map(Drawn::layers).map(|l| l.clip).collect();
-        busy.extend(soon.iter().map(|a| a.layer.clip));
-        for Arrival { layer, kind } in soon {
+    /// Gets the clips ready that come into the picture soon, while the film `runs`, and gives up
+    /// what is not needed for that.
+    pub fn look_ahead(&mut self, p: &Project, frame: i64, runs: bool) {
+        let within = if runs { p.rate().us_to_frames(LOOK_AHEAD_US) } else { 0 };
+        let (now, soon) = (layers(p, frame), upcoming(p, frame, within));
+        let now = now.iter().flat_map(Drawn::layers);
+        let needed: Vec<u32> = now.chain(soon.iter().map(|a| &a.layer)).map(|l| l.clip).collect();
+        // The clips that have a decoder, or that the one of the clip before goes on to.
+        let mut served: Vec<_> = self.videos.iter().map(|v| (v.asset, v.clip)).collect();
+        for Arrival { layer, kind, follows, .. } in soon {
             if let Some(kind) = kind {
                 self.prepare(kind);
             }
             match layer.source {
                 LayerSource::Video { asset, target_us } => {
-                    // Whoever is on screen now can take over at a cut, but not while it is still
-                    // needed itself.
-                    let free = |v: &Video| kind.is_none() || !busy.contains(&v.clip);
-                    let ready = |v: &Video| {
-                        v.asset == asset
-                            && (v.clip == layer.clip
-                                || matches!(&v.decoder, Decoder::Ready(d) if free(v) && d.reaches(target_us)))
-                    };
-                    if !self.videos.iter().any(ready) {
-                        self.load_video(p, asset, layer.clip, Some(target_us), &busy, &|| false);
+                    if !follows.is_some_and(|before| served.contains(&(asset, before))) {
+                        self.send_ahead(p, asset, layer.clip, target_us, &needed);
                     }
+                    served.push((asset, layer.clip));
                 }
                 LayerSource::Image { asset } => {
                     self.still(p, Subject::Picture(asset), &|| false);
@@ -271,6 +280,12 @@ impl Scene {
                     self.still(p, subject, &|| false);
                 }
             }
+        }
+        self.under_way(&needed);
+        let idle = |(_, v): &(usize, &Video)| !v.loading() && !needed.contains(&v.clip);
+        let kept = |(i, v): (usize, &Video)| (i, v.used, false);
+        while let Some(i) = spare(self.videos.iter().enumerate().filter(idle).map(kept), MAX_IDLE + 1) {
+            self.drop_video(i);
         }
     }
 
@@ -354,16 +369,23 @@ impl Scene {
         go_on: &dyn Fn() -> bool,
     ) -> Option<usize> {
         let i = self
-            .videos
-            .iter()
-            .position(|v| v.clip == clip && v.asset == asset)
-            .or_else(|| self.successor(asset, target_us, on_screen))
-            .or_else(|| self.load_video(p, asset, clip, None, on_screen, go_on))?;
-        let v = &mut self.videos[i];
-        (v.clip, v.used) = (clip, self.now);
+            .nearest(asset, clip, target_us, on_screen)
+            .or_else(|| self.own(asset, clip))
+            .or_else(|| self.second(asset, on_screen))
+            .or_else(|| {
+                let room = self.wait(go_on, |scene| scene.room_for_video(on_screen, false));
+                room.then(|| self.load_video(p, asset, clip, target_us, false)).flatten()
+            })?;
+        self.hand_over(i, clip);
         if !self.wait(go_on, |scene| scene.opened(i)) {
             return None;
         }
+        // What could not be had ahead of time may be had by now.
+        if self.videos[i].ahead && matches!(self.videos[i].decoder, Decoder::Failed) {
+            self.drop_video(i);
+            return self.video(p, asset, clip, target_us, on_screen, go_on);
+        }
+        self.videos[i].ahead = false;
         let Decoder::Ready(decoder) = &mut self.videos[i].decoder else { return None };
         let trouble = match decoder.frame(target_us, go_on) {
             Ok(image) => image.and_then(|image| self.put_on_screen(i, image).err()),
@@ -380,71 +402,130 @@ impl Scene {
 
     /// Whether the decoder that was to be opened is there by now, or never will be.
     fn opened(&mut self, i: usize) -> bool {
-        let Decoder::Loading(loading) = &self.videos[i].decoder else { return true };
+        let Decoder::Loading(loading, _) = &self.videos[i].decoder else { return true };
         let Some(result) = arrived(loading) else { return false };
-        let (decoder, trouble) = match result {
-            Ok((decoder, first)) => {
-                (Decoder::Ready(decoder), first.and_then(|image| self.put_on_screen(i, image).err()))
+        let ready = result.and_then(|(decoder, first)| {
+            first.map_or(Ok(()), |image| self.put_on_screen(i, image))?;
+            Ok(decoder)
+        });
+        let Video { clip, ahead, .. } = self.videos[i];
+        self.videos[i].decoder = match ready {
+            Ok(decoder) => Decoder::Ready(decoder),
+            Err(e) => {
+                if ahead {
+                    log(&format!("clip {clip} is not ready ahead of time: {e}"));
+                } else {
+                    self.report(clip, e);
+                }
+                Decoder::Failed
             }
-            Err(e) => (Decoder::Failed, Some(e)),
         };
-        self.videos[i].decoder = decoder;
-        if let Some(e) = trouble {
-            self.report(self.videos[i].clip, e);
-        }
         true
     }
 
-    /// A decoder that another clip of the same file is done with, as after a split.
-    fn successor(&self, asset: u32, target_us: i64, on_screen: &[u32]) -> Option<usize> {
-        let idle = |v: &Video| v.asset == asset && !on_screen.contains(&v.clip);
-        let continues = |v: &Video| matches!(&v.decoder, Decoder::Ready(d) if d.reaches(target_us));
-        self.videos.iter().position(|v| idle(v) && continues(v))
+    /// The decoder that is there with the least decoding: that of the clip itself, or one of the same
+    /// file that another clip is done with, as after a split.
+    fn nearest(&self, asset: u32, clip: u32, target_us: i64, on_screen: &[u32]) -> Option<usize> {
+        let free = |v: &Video| v.asset == asset && (v.clip == clip || !on_screen.contains(&v.clip));
+        let way = |(i, v): (usize, &Video)| match &v.decoder {
+            Decoder::Ready(d) if free(v) => Some((d.way_to(target_us)?, v.clip != clip, i)),
+            _ => None,
+        };
+        self.videos.iter().enumerate().filter_map(way).min().map(|(.., i)| i)
     }
 
-    /// Opens a decoder in the background, if there is time to wait for room. What is needed `ahead`
-    /// of time is decoded there as well. What is needed now is not, as that can take long and only
-    /// here it can be interrupted.
+    fn own(&self, asset: u32, clip: u32) -> Option<usize> {
+        self.videos.iter().position(|v| v.clip == clip && v.asset == asset)
+    }
+
+    /// When a file has two decoders or more, the one that has been idle for longest. To seek with it
+    /// is quicker than to open another.
+    fn second(&self, asset: u32, needed: &[u32]) -> Option<usize> {
+        let busy = |v: &Video| needed.contains(&v.clip) || !matches!(v.decoder, Decoder::Ready(_));
+        let of_file = self.videos.iter().enumerate().filter(|(_, v)| v.asset == asset);
+        spare(of_file.map(|(i, v)| (i, v.used, busy(v))), 2)
+    }
+
+    /// Gives a decoder to a clip. If that had another of its own, the two change places.
+    fn hand_over(&mut self, i: usize, clip: u32) {
+        let Video { asset, clip: before, .. } = self.videos[i];
+        if let Some(own) = self.own(asset, clip) {
+            self.videos[own].clip = before;
+            self.videos[own].hurry();
+        }
+        let v = &mut self.videos[i];
+        (v.clip, v.used) = (clip, self.now);
+        v.hurry();
+    }
+
+    /// Gets a decoder to where a clip begins, in the background and if there is room.
+    fn send_ahead(&mut self, p: &Project, asset: u32, clip: u32, target_us: i64, needed: &[u32]) {
+        if self.under_way(needed) >= MAX_LOADING {
+            return;
+        }
+        let Some(i) = self.own(asset, clip).or_else(|| self.second(asset, needed)) else {
+            if self.room_for_video(needed, true) {
+                self.load_video(p, asset, clip, target_us, true);
+            }
+            return;
+        };
+        let v = &mut self.videos[i];
+        v.clip = clip;
+        v.decoder = match std::mem::replace(&mut v.decoder, Decoder::Failed) {
+            Decoder::Ready(decoder) if decoder.way_to(target_us) != Some(0) => {
+                (v.used, v.ahead) = (self.now, true);
+                on_the_way(move || Ok(decoder), target_us, true)
+            }
+            // It is there, or will be soon, or cannot be had.
+            decoder => decoder,
+        };
+    }
+
+    /// Opens a decoder in the background. If that is `ahead` of time it goes to `target_us` as well.
+    /// Otherwise it is needed here at once, where the search can be interrupted.
     fn load_video(
         &mut self,
         p: &Project,
         asset: u32,
         clip: u32,
-        ahead: Option<i64>,
-        needed: &[u32],
-        go_on: &dyn Fn() -> bool,
+        target_us: i64,
+        ahead: bool,
     ) -> Option<usize> {
-        if !self.wait(go_on, |scene| scene.room_for_video(needed)) {
-            return None;
-        }
         let texture = self.compositor.external().map_err(|e| self.report(clip, e)).ok()?;
         let (host, uri) = (self.host.clone(), p.asset(asset).map(|a| a.uri.clone()));
-        let decoder = Decoder::Loading(in_background(move || {
+        let open = move || {
             let file = uri.and_then(|uri| host.open(&uri)).ok_or(Error::new("the file cannot be opened"))?;
-            let mut decoder = VideoDecoder::open(file)?;
-            let first = ahead.map_or(Ok(None), |target_us| decoder.frame(target_us, &|| true))?;
-            Ok((decoder, first))
-        }));
-        self.videos.push(Video { asset, clip, decoder, texture, shown: None, used: self.now });
+            VideoDecoder::open(file)
+        };
+        let decoder = on_the_way(open, target_us, ahead);
+        self.videos.push(Video { asset, clip, decoder, texture, shown: None, used: self.now, ahead });
         Some(self.videos.len() - 1)
     }
 
-    /// Whether one more decoder can be opened now, after those that nobody has needed for longest
-    /// made room. The clips that are `needed` keep theirs.
-    fn room_for_video(&mut self, needed: &[u32]) -> bool {
+    /// Takes in the decoders that have got to their places, and tells how many have not. Those that
+    /// are not `needed` are to come as they are.
+    fn under_way(&mut self, needed: &[u32]) -> usize {
         for i in 0..self.videos.len() {
-            self.opened(i);
+            if !self.opened(i) && !needed.contains(&self.videos[i].clip) {
+                self.videos[i].hurry();
+            }
         }
+        self.videos.iter().filter(|v| v.loading()).count()
+    }
+
+    /// Whether one more decoder can be opened now, after those that have been idle for longest made
+    /// room. The clips that are `needed` keep theirs.
+    fn room_for_video(&mut self, needed: &[u32], ahead: bool) -> bool {
+        let under_way = self.under_way(needed);
         let needed = |v: &Video| needed.contains(&v.clip);
         let kept = |(i, v): (usize, &Video)| (i, v.used, needed(v) || v.loading());
         while let Some(i) = spare(self.videos.iter().enumerate().map(kept), MAX_VIDEOS) {
             self.drop_video(i);
         }
         let closing = LEAVING.count();
-        // One more is opened if none will go.
+        // A clip that is due does with one more if none will go.
         let none_will = closing == 0 && self.videos.iter().all(|v| needed(v) || !v.loading());
-        let under_way = self.videos.iter().filter(|v| v.loading()).count();
-        under_way < MAX_LOADING && (self.videos.len() + closing < MAX_VIDEOS || none_will)
+        under_way < MAX_LOADING && (self.videos.len() + closing < MAX_VIDEOS || !ahead && none_will)
     }
 
     fn put_on_screen(&mut self, i: usize, image: Image) -> Result<()> {
@@ -504,7 +585,8 @@ impl Scene {
         }
         self.compositor.delete(texture);
         LEAVING.run(move || {
-            if let Decoder::Loading(result) = decoder {
+            if let Decoder::Loading(result, leisure) = decoder {
+                drop(leisure);
                 // It has to come before it can go.
                 drop(result.recv());
             }
@@ -627,4 +709,22 @@ fn text(style: TextStyle, canvas: (u32, u32), pose: &Pose, zoom: f32) -> Subject
     };
     let letters = pose.written.map(|part| (part * style.text.chars().count() as f32).round() as u32);
     Subject::Text(style, canvas, finer, letters)
+}
+
+/// Gets a decoder and brings it to `target_us` in the background, or only as far as it gets before
+/// somebody needs it. Without `leisure` that is at once.
+fn on_the_way(
+    get: impl FnOnce() -> Result<VideoDecoder> + Send + 'static,
+    target_us: i64,
+    leisure: bool,
+) -> Decoder {
+    let leisure = leisure.then(Leisure::default);
+    let left = leisure.as_ref().map_or_else(Weak::new, Arc::downgrade);
+    let go_on = move || left.strong_count() > 0;
+    let result = in_background(move || {
+        let mut decoder = get()?;
+        let first = if go_on() { decoder.frame(target_us, &go_on)? } else { None };
+        Ok((decoder, first))
+    });
+    Decoder::Loading(result, leisure)
 }

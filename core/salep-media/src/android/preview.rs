@@ -322,8 +322,8 @@ impl Engine {
         }
         // Whatever comes in between, this picture is still to be finished if the place stays.
         self.stale = cut_short.get();
-        if self.speaker.is_some() && !self.stale {
-            self.scene.look_ahead(project, frame);
+        if !self.stale {
+            self.scene.look_ahead(project, frame, self.speaker.is_some());
         }
     }
 }

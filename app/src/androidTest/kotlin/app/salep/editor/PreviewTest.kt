@@ -18,6 +18,7 @@ import app.salep.editor.core.FrameRate
 import app.salep.editor.core.Placement
 import app.salep.editor.core.TextStyle
 import app.salep.editor.media.NativeEngine
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.random.Random
@@ -33,13 +34,16 @@ import org.junit.runner.RunWith
 class PreviewTest {
     private val thread = HandlerThread("pictures").apply { start() }
     private val picture = AtomicReference<Bitmap?>()
+    private val numbers = CopyOnWriteArrayList<Int>()
     private val screen = ImageReader.newInstance(WIDTH, HEIGHT, PixelFormat.RGBA_8888, 3).apply {
         setOnImageAvailableListener({ reader ->
             reader.acquireLatestImage()?.use { image ->
                 val plane = image.planes[0]
                 val bitmap = Bitmap.createBitmap(plane.rowStride / 4, HEIGHT, Bitmap.Config.ARGB_8888)
                 bitmap.copyPixelsFromBuffer(plane.buffer)
-                picture.set(Bitmap.createBitmap(bitmap, 0, 0, WIDTH, HEIGHT))
+                val shown = Bitmap.createBitmap(bitmap, 0, 0, WIDTH, HEIGHT)
+                numbers += shown.number()
+                picture.set(shown)
             }
         }, Handler(thread.looper))
     }
@@ -152,6 +156,53 @@ class PreviewTest {
         waitFor("the end") { !main { engine.playing } }
         assertEquals(90L, main { engine.frame })
         waitFor("the last picture stays") { picture.get()?.number() == 74 }
+    }
+
+    /** Goes to every place in [film], a list of the number at each frame, and then plays all of it. */
+    private fun showAndPlay(p: EditorSession, film: List<Int>, places: List<Int>) {
+        show(p)
+        for (frame in places + 0) {
+            main { engine.seek(frame.toLong()) }
+            waitFor("frame $frame shows picture ${film[frame]}") { picture.get()?.number() == film[frame] }
+        }
+        numbers.clear()
+        main { engine.play() }
+        waitFor("the end", seconds = 60) { !main { engine.playing } }
+        assertEquals(film.size.toLong(), main { engine.frame })
+        waitFor("the last picture stays") { picture.get()?.number() == film.last() }
+        // Not all of them if the device is slow, but none that was cut out and none from before a cut.
+        assertEquals(numbers.sortedBy { film.indexOf(it) }, numbers.toList())
+        assertTrue("$numbers", film.containsAll(numbers))
+    }
+
+    @Test
+    fun jumpCutsShowTheRightPictures() {
+        val p = project(320, 180, FrameRate(25, 1))
+        var clip = p.put("counter.mp4", 0)
+        val track = p.state.value.trackOf(clip)!!.id
+        for (cut in listOf(12L, 24, 36)) {
+            val rest = p.apply(Command.Split(clip, p.rate.frameToSample(cut)))!!
+            p.apply(Command.TrimStart(rest, p.rate.frameToSample(cut + 10)))
+            p.apply(Command.MoveClip(rest, track, p.rate.frameToSample(cut)))
+            clip = rest
+        }
+        showAndPlay(p, List(45) { it + 10 * (it / 12) }, places = listOf(36, 35, 24, 23, 12, 11, 44))
+    }
+
+    /** More files than there are decoders. */
+    @Test
+    fun manyFilesInASecondAllAppear() {
+        val p = project(320, 180, FrameRate(25, 1))
+        var track: Int? = null
+        repeat(8) { file ->
+            val start = 100L * file + 9 * file
+            val clip = p.put("counter.mp4", 100L * file, copy = "counter$file.mp4")
+            p.apply(Command.TrimStart(clip, p.rate.frameToSample(start)))
+            p.apply(Command.TrimEnd(clip, p.rate.frameToSample(start + 5)))
+            track = track ?: p.state.value.trackOf(clip)!!.id
+            p.apply(Command.MoveClip(clip, track, p.rate.frameToSample(5L * file)))
+        }
+        showAndPlay(p, List(40) { it + 4 * (it / 5) }, places = List(8) { 5 * it })
     }
 
     @Test
