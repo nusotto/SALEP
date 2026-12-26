@@ -9,6 +9,7 @@ import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.Process
 import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -18,6 +19,7 @@ import app.salep.editor.core.FrameRate
 import app.salep.editor.core.Placement
 import app.salep.editor.core.TextStyle
 import app.salep.editor.media.NativeEngine
+import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -175,6 +177,40 @@ class PreviewTest {
             engine.setProject(p)
         }
         playAndCompare(30L..285)
+    }
+
+    /**
+     * The priorities of the threads the engine may have started, by thread. The lower, the sooner it is their turn.
+     * A thread that calls into Java goes by a number from then on.
+     */
+    private fun priorities(): Map<Int, Int> = File("/proc/self/task").listFiles().orEmpty().mapNotNull { task ->
+        // Any of them may be gone by now.
+        runCatching {
+            val (id, name) = task.name.toInt() to File(task, "comm").readText().trim()
+            if (Regex("salep-.*|Thread-.*").matches(name)) id to Process.getThreadPriority(id) else null
+        }.getOrNull()
+    }.toMap()
+
+    @Test
+    fun soundGoesBeforeThePictureAndThePictureBeforeTheRest() {
+        val p = project(320, 180, FrameRate(25, 1))
+        for (i in 0..3) p.put("counter.mp4", 100L * i, copy = "counter$i.mp4")
+        val others = priorities().keys
+        show(p)
+        val seen = mutableMapOf<Int, Int>()
+        // Files are opened and closed by threads that come and go. Only the one that draws stays.
+        val lasting = (0..3).map { i ->
+            main { engine.seek(100L * i + 10) }
+            waitFor("clip $i") {
+                seen += priorities() - others
+                picture.getAndSet(null)?.number() == 10
+            }
+            (priorities() - others).keys
+        }.reduce(Set<Int>::intersect)
+        assertEquals("the picture", listOf(Process.THREAD_PRIORITY_DISPLAY), lasting.map(seen::get))
+        assertEquals("files", setOf(Process.THREAD_PRIORITY_DEFAULT), (seen - lasting).values.toSet())
+        main { engine.play() }
+        waitFor("the sound") { Process.THREAD_PRIORITY_AUDIO in (priorities() - others - seen.keys).values }
     }
 
     /** Plays through these frames, at 30 a second, and compares their time with that of the system. */

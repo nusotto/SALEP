@@ -16,6 +16,7 @@ pub mod slow;
 pub mod stale;
 pub mod state;
 mod things;
+pub mod threads;
 mod transitions;
 
 #[cfg(test)]

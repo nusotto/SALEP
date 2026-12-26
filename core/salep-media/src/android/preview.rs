@@ -17,6 +17,7 @@ use super::window::Window;
 use crate::egl::Screen;
 use crate::slow::Slow;
 use crate::state::State;
+use crate::threads::{start, Task};
 use crate::Host;
 
 enum Message {
@@ -43,7 +44,7 @@ impl Preview {
     pub fn new(host: Arc<dyn Host>) -> Self {
         let (messages, inbox) = channel();
         let state = Arc::new(State::default());
-        std::thread::spawn({
+        start(Task::Picture, {
             let state = state.clone();
             move || match Scene::for_screen(host.clone()) {
                 Ok(scene) => Engine::new(host, scene, state).run(&inbox),

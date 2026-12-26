@@ -3,6 +3,7 @@
 use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
 
 use crate::leaving::Leaving;
+use crate::threads::{start, Task};
 use crate::{Error, Result};
 
 /// Decoders that are closing. Nobody waits for them, but until they are gone they take up room.
@@ -12,7 +13,7 @@ pub type Loading<T> = Receiver<Result<T>>;
 
 pub fn in_background<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Loading<T> {
     let (done, result) = sync_channel(1);
-    std::thread::spawn(move || {
+    start(Task::Aside, move || {
         // Nobody may be waiting any more.
         let _ = done.send(work());
     });

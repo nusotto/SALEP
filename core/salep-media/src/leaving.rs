@@ -3,6 +3,8 @@
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use crate::threads::{start, Task};
+
 /// Counts what is still closing, for those who need the room it leaves.
 pub struct Leaving {
     closing: Mutex<usize>,
@@ -32,7 +34,7 @@ impl Leaving {
         }
         *self.closing() += 1;
         let done = Done(self);
-        std::thread::spawn(move || {
+        start(Task::Aside, move || {
             let _done = done;
             close();
         });

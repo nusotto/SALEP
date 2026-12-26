@@ -16,6 +16,7 @@ use super::sys::log;
 use crate::clock::{possible, samples, Clock};
 use crate::loss::Losses;
 use crate::ring::Ring;
+use crate::threads::{start, Task};
 
 /// Stereo samples mixed at a time.
 const BLOCK: usize = 1024;
@@ -61,7 +62,7 @@ impl Speaker {
             gaps: AtomicI64::new(0),
             score: Mutex::new(None),
         });
-        let mixer = std::thread::spawn({
+        let mixer = start(Task::Sound, {
             let shared = shared.clone();
             let starter = std::thread::current();
             move || mix(&shared, sounds, from, &starter)
