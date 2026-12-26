@@ -69,7 +69,11 @@ class EditorViewModel(
 
     /** While an export needs the decoders. */
     private var resting by mutableStateOf(false)
-    internal val art = ClipArt(library, viewModelScope) { playing || resting }
+
+    /** While the playhead is taken from place to place, and until it has come to rest. */
+    private var scrubbing by mutableStateOf(false)
+    private var coming: Job? = null
+    internal val art = ClipArt(library, viewModelScope) { playing || resting || scrubbing }
 
     /** What kind of film to make of it. */
     var film by mutableStateOf(FilmChoice())
@@ -135,6 +139,13 @@ class EditorViewModel(
         stopAt = null
         moveTo(frame)
         engine.seek(playhead)
+        // The preview needs the decoders for itself now, or it would fall behind the finger.
+        scrubbing = true
+        coming?.cancel()
+        coming = viewModelScope.launch {
+            delay(COME_TO_REST_MS)
+            scrubbing = false
+        }
     }
 
     /**
@@ -764,6 +775,7 @@ class EditorViewModel(
     companion object {
         const val NONE = -1
         private const val SAVE_DELAY_MS = 500L
+        private const val COME_TO_REST_MS = 250L
         private const val STILL_HEIGHT = 720
 
         /** So many titles are measured once and for all. */

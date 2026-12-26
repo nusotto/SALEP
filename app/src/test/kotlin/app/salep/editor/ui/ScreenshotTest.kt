@@ -88,9 +88,11 @@ class ScreenshotTest {
             val window = compose.activity.window.decorView
             Bitmap.createBitmap(window.width, window.height, Bitmap.Config.ARGB_8888).also { window.draw(Canvas(it)) }
         }
-        // Drawing for the first time tells what the timeline needs, which then takes a moment to come.
+        // Once the playhead is at rest, drawing tells what the timeline needs, which then takes a moment to come.
+        fun pass() = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+        pass()
         draw()
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+        pass()
         val image = draw()
         val file = File("build/screens/$name.png").apply { parentFile!!.mkdirs() }
         file.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }

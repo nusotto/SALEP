@@ -1,5 +1,6 @@
 package app.salep.editor.ui
 
+import android.os.Looper
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -14,6 +15,7 @@ import app.salep.editor.ui.editor.EditorViewModel
 import app.salep.editor.ui.editor.Overview
 import app.salep.editor.ui.editor.Panel
 import app.salep.editor.ui.theme.SalepTheme
+import java.time.Duration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
@@ -22,6 +24,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /** What the screen leaves alone. Whatever it does again without need is time that a frame does not have. */
@@ -124,7 +127,7 @@ class SmoothnessTest : EditorBench() {
         val film = row(Kind.Video, 1).first()
         show()
         compose.runOnIdle { vm.select(film); vm.seek(1) }
-        for (panel in listOf(Panel.Place, Panel.Motion, Panel.Speed, Panel.Sound)) {
+        for (panel in listOf(Panel.Place, Panel.Motion, Panel.Speed, Panel.Sound, Panel.Crop)) {
             compose.runOnIdle { vm.open(panel) }
             assertEquals("$panel", mapOf("Now" to 10), tenSteps())
         }
@@ -144,6 +147,84 @@ class SmoothnessTest : EditorBench() {
             draw()
         }
         assertEquals(0, tracks.looks)
+    }
+
+    /** Opens the panel for cropping, and has the first picture in it. */
+    private fun crop(kind: Kind, library: Gallery): Int {
+        val clip = insert(media(kind))
+        show(library)
+        compose.runOnIdle { vm.select(clip); vm.open(Panel.Crop) }
+        compose.waitForIdle()
+        assertEquals("there is no reason to wait", listOf(0L), library.stills)
+        library.stills.clear()
+        return clip
+    }
+
+    private fun twentyFastSteps() = repeat(20) {
+        compose.runOnIdle { vm.seek(vm.playhead + 1) }
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(48)
+    }
+
+    @Test
+    fun `the picture to crop is fetched once the playhead rests`() {
+        val library = Gallery()
+        val film = crop(Kind.Video, library)
+        twentyFastSteps()
+        assertEquals("on the way", emptyList<Long>(), library.stills)
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals(listOf(now(film).sourceUsAt(at(20))), library.stills)
+    }
+
+    @Test
+    fun `a photo to crop is fetched once and for all`() {
+        val library = Gallery()
+        crop(Kind.Image, library)
+        twentyFastSteps()
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals(emptyList<Long>(), library.stills)
+    }
+
+    @Test
+    fun `no picture to crop is fetched while the film plays`() {
+        val still = StillEngine()
+        engine = still
+        val library = Gallery()
+        val film = crop(Kind.Video, library)
+        // It would never come to rest while the film plays.
+        compose.mainClock.autoAdvance = false
+        compose.runOnUiThread { vm.togglePlay() }
+        repeat(20) {
+            still.frame++
+            compose.waitForIdle()
+            compose.mainClock.advanceTimeBy(200)
+        }
+        assertEquals(20L, vm.playhead)
+        assertEquals(emptyList<Long>(), library.stills)
+        compose.runOnUiThread { vm.togglePlay() }
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals(listOf(now(film).sourceUsAt(at(20))), library.stills)
+    }
+
+    @Test
+    fun `thumbnails wait for the finger`() {
+        insert(media(Kind.Video))
+        val library = Gallery()
+        show(library)
+
+        /** Drawing tells what is needed. */
+        fun pass(ms: Long) {
+            draw()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
+        }
+        repeat(20) {
+            compose.runOnIdle { vm.seek(vm.playhead + 1) }
+            pass(150)
+        }
+        assertEquals(emptyList<Long>(), library.stills)
+        repeat(3) { pass(150) }
+        assertTrue("${library.stills}", library.stills.isNotEmpty())
     }
 
     @Test
