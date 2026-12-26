@@ -67,7 +67,7 @@ pub fn export(
             result = Ok(Outcome::Cancelled);
             break;
         }
-        scene.draw(p, target.shown(frame), target.size());
+        scene.draw(p, target.shown(frame), target.size(), &|| true);
         let step = scene.show(&screen, Some(rate.frame_to_ns(frame))).and_then(|()| {
             scene.look_ahead(p, target.shown(frame));
             picture.drain(&mut film, 0)?;

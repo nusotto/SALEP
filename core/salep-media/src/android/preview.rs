@@ -1,9 +1,10 @@
 //! The preview: one thread that owns the GPU and follows the speaker.
 
+use std::cell::Cell;
 use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use salep_core::model::Project;
 use salep_core::time::SAMPLE_RATE;
@@ -94,6 +95,7 @@ impl Preview {
 
     fn ask(&self, message: impl FnOnce(SyncSender<()>) -> Message) {
         let (done, answer) = sync_channel(1);
+        self.state.ask_answer();
         self.send(message(done));
         let _ = answer.recv();
     }
@@ -101,6 +103,7 @@ impl Preview {
 
 impl Drop for Preview {
     fn drop(&mut self) {
+        self.state.ask_answer();
         self.send(Message::Quit);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -199,7 +202,7 @@ impl Engine {
                     }
                 }
                 self.stale = true;
-                let _ = done.send(());
+                self.answer(&done);
             }
             Message::Seek(frame) => {
                 self.stop();
@@ -220,7 +223,7 @@ impl Engine {
                     self.sounds = None;
                 }
                 self.stale = true;
-                let _ = done.send(());
+                self.answer(&done);
             }
             Message::Quit => {
                 self.stop();
@@ -231,6 +234,11 @@ impl Engine {
             }
         }
         true
+    }
+
+    fn answer(&self, done: &SyncSender<()>) {
+        self.state.answered();
+        let _ = done.send(());
     }
 
     fn play(&mut self) {
@@ -299,11 +307,19 @@ impl Engine {
         }
         // At the very end the last picture stays.
         let frame = self.frame.clamp(0, (project.duration_frames() - 1).max(0));
-        self.scene.draw(project, frame, *size);
-        if let Err(e) = self.scene.show(screen, None) {
-            log(&format!("show: {e}"));
+        let (began, cut_short) = (Instant::now(), Cell::new(false));
+        let go_on = || {
+            cut_short.set(cut_short.get() || self.state.moved_on(began.elapsed()));
+            !cut_short.get()
+        };
+        if self.scene.draw(project, frame, *size, &go_on) {
+            if let Err(e) = self.scene.show(screen, None) {
+                log(&format!("show: {e}"));
+            }
         }
-        if self.speaker.is_some() {
+        // Whatever comes in between, this picture is still to be finished if the place stays.
+        self.stale = cut_short.get();
+        if self.speaker.is_some() && !self.stale {
             self.scene.look_ahead(project, frame);
         }
     }

@@ -53,10 +53,11 @@ impl VideoDecoder {
         !self.fresh && !self.picker.needs_seek(target_us)
     }
 
-    /// The picture for `target_us`, or `None` if the last one still stands.
-    pub fn frame(&mut self, target_us: i64) -> Result<Option<Image>> {
+    /// The picture for `target_us`, or `None` if the last one still stands. Once `go_on` says no it
+    /// may be one on the way there, see [`FramePicker::pick`].
+    pub fn frame(&mut self, target_us: i64, go_on: &dyn Fn() -> bool) -> Result<Option<Image>> {
         if !self.reaches(target_us) {
-            self.picker.reset();
+            self.picker.reset(target_us);
             self.feed.seek(target_us)?;
             self.fresh = false;
         }
@@ -65,7 +66,7 @@ impl VideoDecoder {
         let skip = |index| {
             let _ = feed.codec.release(index, false);
         };
-        let Some(index) = self.picker.pick::<Error>(target_us, next, skip)? else { return Ok(None) };
+        let Some(index) = self.picker.pick::<Error>(target_us, next, skip, go_on)? else { return Ok(None) };
         feed.codec.release(index, true)?;
         Reader::next(&self.reader).map(Some)
     }

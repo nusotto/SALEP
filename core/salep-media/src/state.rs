@@ -5,6 +5,11 @@
 //! stop and no longer follow.
 
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::time::Duration;
+
+/// How long a picture is looked for before another place counts more. Even a finger that never
+/// rests sees where it is that often, and the search gets on in between.
+const PATIENCE: Duration = Duration::from_millis(80);
 
 #[derive(Default)]
 pub struct State {
@@ -16,6 +21,8 @@ pub struct State {
     asked_playing: AtomicBool,
     /// How many things asked for it has not done yet.
     open: AtomicUsize,
+    /// How many of those who asked for something stand still until it is done.
+    held_up: AtomicUsize,
 }
 
 /// For the screen, which asks. All from one thread.
@@ -38,16 +45,22 @@ impl State {
         self.ask(self.frame(), true);
     }
 
+    /// To be called before the engine is told something that the caller waits for.
+    pub fn ask_answer(&self) {
+        self.held_up.fetch_add(1, Ordering::Relaxed);
+    }
+
     /// There is no engine to ask.
     pub fn give_up(&self) {
         self.playing.store(false, Ordering::Relaxed);
         self.open.store(0, Ordering::Relaxed);
+        self.held_up.store(0, Ordering::Relaxed);
     }
 
     fn ask(&self, frame: i64, playing: bool) {
         self.asked_frame.store(frame, Ordering::Relaxed);
         self.asked_playing.store(playing, Ordering::Relaxed);
-        self.open.fetch_add(1, Ordering::Relaxed);
+        self.open.fetch_add(1, Ordering::Release);
     }
 
     fn waiting(&self) -> bool {
@@ -64,6 +77,20 @@ impl State {
     /// Comes after [`State::go_to`]: whoever sees that playing is over may rely on the place.
     pub fn set_playing(&self, playing: bool) {
         self.playing.store(playing, Ordering::Release);
+    }
+
+    /// Whether something else counts more by now than a picture that has taken so long already.
+    /// Playing does not, as it starts with that picture.
+    pub fn moved_on(&self, so_far: Duration) -> bool {
+        let elsewhere = || {
+            self.waiting() && self.asked_frame.load(Ordering::Relaxed) != self.frame.load(Ordering::Relaxed)
+        };
+        self.held_up.load(Ordering::Relaxed) > 0 || (so_far >= PATIENCE && elsewhere())
+    }
+
+    /// One of those who asked for an answer has it.
+    pub fn answered(&self) {
+        self.held_up.fetch_sub(1, Ordering::Relaxed);
     }
 
     /// One more of the things asked for is done, and the state tells how it went.
@@ -136,11 +163,52 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_has_a_moment_before_another_place_counts() {
+        let ms = Duration::from_millis;
+        let state = resting(3);
+        assert!(!state.moved_on(ms(10_000)), "nobody wants anything else");
+        state.ask_seek(4);
+        assert!(!state.moved_on(ms(79)));
+        assert!(state.moved_on(ms(80)));
+        // Back again before the engine got to it.
+        state.ask_seek(3);
+        assert!(!state.moved_on(ms(80)));
+        state.done();
+        state.ask_seek(4);
+        state.go_to(4);
+        state.done();
+        state.done();
+        assert!(!state.moved_on(ms(80)));
+    }
+
+    #[test]
+    fn playing_starts_with_the_picture_that_is_looked_for() {
+        let state = resting(3);
+        state.ask_play();
+        assert!(!state.moved_on(Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn whoever_waits_for_an_answer_comes_first() {
+        let state = resting(3);
+        state.ask_answer();
+        state.ask_answer();
+        assert!(state.moved_on(Duration::ZERO));
+        assert_eq!(seen(&state), (false, 3), "that is no other place to go to");
+        state.answered();
+        assert!(state.moved_on(Duration::ZERO));
+        state.answered();
+        assert!(!state.moved_on(Duration::ZERO));
+    }
+
+    #[test]
     fn without_an_engine_nothing_plays() {
         let state = State::default();
         state.ask_seek(5);
         state.ask_play();
+        state.ask_answer();
         state.give_up();
         assert!(!state.playing());
+        assert!(!state.moved_on(Duration::from_secs(1)));
     }
 }

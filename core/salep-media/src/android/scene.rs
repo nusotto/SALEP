@@ -3,8 +3,9 @@
 use std::ffi::c_void;
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::ptr::{null, null_mut};
-use std::sync::mpsc::{sync_channel, Receiver};
+use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
 use std::sync::Arc;
+use std::time::Duration;
 
 use glow::HasContext;
 use ndk_sys::AHardwareBuffer;
@@ -19,12 +20,15 @@ use super::video::{Image, VideoDecoder};
 use super::window::Window;
 use crate::compositor::{cut, uv_for, Compositor, Crop, DrawItem, Passing, Picture, EXTERNAL, WHOLE};
 use crate::egl::{Gpu, Screen};
-use crate::stale::stalest;
+use crate::stale::spare;
 use crate::{Error, Host, Pixels, Result};
 
 /// Phones promise about this many video decoders at once.
 const MAX_VIDEOS: usize = 6;
 const MAX_PICTURES: usize = 8;
+/// How many of either are opened at once. A fast finger passes more clips than that, and what it
+/// has started has to be finished.
+const MAX_LOADING: usize = 3;
 /// How long before a cut the next clip gets ready, in frames.
 const LOOK_AHEAD: i64 = 15;
 /// Every device can handle textures of this size.
@@ -88,6 +92,12 @@ struct Video {
     used: u64,
 }
 
+impl Video {
+    fn loading(&self) -> bool {
+        matches!(self.decoder, Decoder::Loading(_))
+    }
+}
+
 #[derive(PartialEq)]
 enum Subject {
     Picture(u32),
@@ -108,6 +118,12 @@ struct Still {
     used: u64,
 }
 
+impl Still {
+    fn loading(&self) -> bool {
+        matches!(self.texture, Texture::Loading(_))
+    }
+}
+
 /// Belongs to the thread that made it.
 pub struct Scene {
     host: Arc<dyn Host>,
@@ -119,6 +135,8 @@ pub struct Scene {
     zoom: f32,
     /// What went wrong with a clip that should be in the picture.
     trouble: Option<Error>,
+    /// There was no time to wait for something that belongs in the picture.
+    unready: bool,
     bridge: Bridge,
     compositor: Compositor,
     gpu: Gpu,
@@ -134,6 +152,7 @@ impl Scene {
             now: 0,
             zoom: 1.0,
             trouble: None,
+            unready: false,
             bridge: Bridge::new(&gpu)?,
             compositor: Compositor::new(gpu.gl().clone())?,
             gpu,
@@ -172,9 +191,11 @@ impl Scene {
         self.trouble = Some(e);
     }
 
-    /// Draws a project frame, waiting for whatever is not decoded yet.
-    pub fn draw(&mut self, p: &Project, frame: i64, viewport: (u32, u32)) {
+    /// Draws a project frame, waiting for whatever is not decoded yet. As soon as `go_on` says no,
+    /// it makes do with what is there. Returns whether that is a picture at all.
+    pub fn draw(&mut self, p: &Project, frame: i64, viewport: (u32, u32), go_on: &dyn Fn() -> bool) -> bool {
         self.now += 1;
+        self.unready = false;
         let canvas = p.composition.size();
         self.zoom = viewport.0 as f32 / canvas.0 as f32;
         let tracks = layers(p, frame);
@@ -183,17 +204,33 @@ impl Scene {
         for track in &tracks {
             match track {
                 Drawn::One(layer) => {
-                    pictures.extend(self.item(p, layer, canvas, &on_screen).map(Picture::One));
+                    pictures.extend(self.item(p, layer, canvas, &on_screen, go_on).map(Picture::One));
                 }
                 Drawn::Passing { from, to, kind, at } => {
                     self.prepare(*kind);
-                    let from = self.item(p, from, canvas, &on_screen);
-                    let to = self.item(p, to, canvas, &on_screen);
+                    let from = self.item(p, from, canvas, &on_screen, go_on);
+                    let to = self.item(p, to, canvas, &on_screen, go_on);
                     pictures.push(Picture::Passing(Passing { from, to, kind: *kind, at: *at }));
                 }
             }
         }
-        self.compositor.draw(canvas, viewport, p.composition.background(), &pictures);
+        if !self.unready {
+            self.compositor.draw(canvas, viewport, p.composition.background(), &pictures);
+        }
+        !self.unready
+    }
+
+    /// Asks again and again until `there` says yes, or `go_on` no.
+    fn wait(&mut self, go_on: &dyn Fn() -> bool, there: impl Fn(&mut Self) -> bool) -> bool {
+        const MOMENT: Duration = Duration::from_millis(5);
+        while !there(self) {
+            if !go_on() {
+                self.unready = true;
+                return false;
+            }
+            std::thread::sleep(MOMENT);
+        }
+        true
     }
 
     fn prepare(&self, kind: TransitionKind) {
@@ -225,15 +262,15 @@ impl Scene {
                                 || matches!(&v.decoder, Decoder::Ready(d) if free(v) && d.reaches(target_us)))
                     };
                     if !self.videos.iter().any(ready) {
-                        self.load_video(p, asset, layer.clip, target_us, &busy);
+                        self.load_video(p, asset, layer.clip, Some(target_us), &busy, &|| false);
                     }
                 }
                 LayerSource::Image { asset } => {
-                    self.still(p, Subject::Picture(asset));
+                    self.still(p, Subject::Picture(asset), &|| false);
                 }
                 LayerSource::Text(style) => {
                     let subject = text(style, p.composition.size(), &layer.pose, self.zoom);
-                    self.still(p, subject);
+                    self.still(p, subject, &|| false);
                 }
             }
         }
@@ -267,12 +304,13 @@ impl Scene {
         layer: &Layer,
         canvas: (u32, u32),
         on_screen: &[u32],
+        go_on: &dyn Fn() -> bool,
     ) -> Option<DrawItem> {
         let Layer { pose, crop, mirror, .. } = *layer;
         let opacity = pose.opacity;
         match &layer.source {
             LayerSource::Video { asset, target_us } => {
-                let i = self.video(p, *asset, layer.clip, *target_us, on_screen)?;
+                let i = self.video(p, *asset, layer.clip, *target_us, on_screen, go_on)?;
                 let v = &self.videos[i];
                 let Decoder::Ready(decoder) = &v.decoder else { return None };
                 let Some(shown) = &v.shown else {
@@ -290,13 +328,13 @@ impl Scene {
                 })
             }
             LayerSource::Image { asset } => {
-                let (texture, size, _) = self.finished(p, Subject::Picture(*asset))?;
+                let (texture, size, _) = self.finished(p, Subject::Picture(*asset), go_on)?;
                 let quad = fit(canvas, size, 0, crop, pose);
                 Some(DrawItem { quad, texture, external: false, uv: cut(WHOLE, crop, mirror), opacity })
             }
             LayerSource::Text(style) => {
                 let subject = text(style.clone(), canvas, &pose, self.zoom);
-                let (texture, size, detail) = self.finished(p, subject)?;
+                let (texture, size, detail) = self.finished(p, subject, go_on)?;
                 // The extra detail does not make it any larger.
                 let quad = place(canvas, size, pose).shrink(detail);
                 Some(DrawItem { quad, texture, external: false, uv: WHOLE, opacity })
@@ -306,7 +344,8 @@ impl Scene {
 
     // --- Video ---
 
-    /// Finds or makes the decoder for a clip and brings it to `target_us`.
+    /// Finds or makes the decoder for a clip and brings it to `target_us`, or as near as there is
+    /// time for.
     fn video(
         &mut self,
         p: &Project,
@@ -314,45 +353,48 @@ impl Scene {
         clip: u32,
         target_us: i64,
         on_screen: &[u32],
+        go_on: &dyn Fn() -> bool,
     ) -> Option<usize> {
         let i = self
             .videos
             .iter()
             .position(|v| v.clip == clip && v.asset == asset)
             .or_else(|| self.successor(asset, target_us, on_screen))
-            .or_else(|| self.load_video(p, asset, clip, target_us, on_screen))?;
+            .or_else(|| self.load_video(p, asset, clip, None, on_screen, go_on))?;
         let v = &mut self.videos[i];
         (v.clip, v.used) = (clip, self.now);
-        let (mut arrived, mut trouble) = (None, None);
-        if let Decoder::Loading(loading) = &v.decoder {
-            v.decoder = match loading.recv().unwrap_or_else(|_| Err(Error::new("loading broke off"))) {
-                Ok((decoder, image)) => {
-                    arrived = image;
-                    Decoder::Ready(decoder)
-                }
-                Err(e) => {
-                    trouble = Some(e);
-                    Decoder::Failed
-                }
-            };
+        if !self.wait(go_on, |scene| scene.opened(i)) {
+            return None;
         }
-        if let Decoder::Ready(decoder) = &mut v.decoder {
-            match decoder.frame(target_us) {
-                Ok(Some(image)) => arrived = Some(image),
-                Ok(None) => {}
-                Err(e) => {
-                    trouble = Some(e);
-                    v.decoder = Decoder::Failed;
-                }
+        let Decoder::Ready(decoder) = &mut self.videos[i].decoder else { return None };
+        let trouble = match decoder.frame(target_us, go_on) {
+            Ok(image) => image.and_then(|image| self.put_on_screen(i, image).err()),
+            Err(e) => {
+                self.videos[i].decoder = Decoder::Failed;
+                Some(e)
             }
-        }
-        if let Some(image) = arrived {
-            trouble = self.put_on_screen(i, image).err();
-        }
+        };
         if let Some(e) = trouble {
             self.report(clip, e);
         }
         Some(i)
+    }
+
+    /// Whether the decoder that was to be opened is there by now, or never will be.
+    fn opened(&mut self, i: usize) -> bool {
+        let Decoder::Loading(loading) = &self.videos[i].decoder else { return true };
+        let Some(result) = arrived(loading) else { return false };
+        let (decoder, trouble) = match result {
+            Ok((decoder, first)) => {
+                (Decoder::Ready(decoder), first.and_then(|image| self.put_on_screen(i, image).err()))
+            }
+            Err(e) => (Decoder::Failed, Some(e)),
+        };
+        self.videos[i].decoder = decoder;
+        if let Some(e) = trouble {
+            self.report(self.videos[i].clip, e);
+        }
+        true
     }
 
     /// A decoder that another clip of the same file is done with, as after a split.
@@ -362,29 +404,46 @@ impl Scene {
         self.videos.iter().position(|v| idle(v) && continues(v))
     }
 
+    /// Opens a decoder in the background, if there is time to wait for room. What is needed `ahead`
+    /// of time is decoded there as well. What is needed now is not, as that can take long and only
+    /// here it can be interrupted.
     fn load_video(
         &mut self,
         p: &Project,
         asset: u32,
         clip: u32,
-        target_us: i64,
-        busy: &[u32],
+        ahead: Option<i64>,
+        needed: &[u32],
+        go_on: &dyn Fn() -> bool,
     ) -> Option<usize> {
-        let texture = self.compositor.external().map_err(|e| self.report(clip, e)).ok()?;
-        while self.videos.len() >= MAX_VIDEOS {
-            let idle = self.videos.iter().filter(|v| !busy.contains(&v.clip));
-            let Some(used) = idle.map(|v| v.used).min() else { break };
-            self.drop_videos(|v| v.used == used && !busy.contains(&v.clip));
+        if !self.wait(go_on, |scene| scene.room_for_video(needed)) {
+            return None;
         }
+        let texture = self.compositor.external().map_err(|e| self.report(clip, e)).ok()?;
         let (host, uri) = (self.host.clone(), p.asset(asset).map(|a| a.uri.clone()));
         let decoder = Decoder::Loading(in_background(move || {
             let file = uri.and_then(|uri| host.open(&uri)).ok_or(Error::new("the file cannot be opened"))?;
             let mut decoder = VideoDecoder::open(file)?;
-            let first = decoder.frame(target_us)?;
+            let first = ahead.map_or(Ok(None), |target_us| decoder.frame(target_us, &|| true))?;
             Ok((decoder, first))
         }));
         self.videos.push(Video { asset, clip, decoder, texture, shown: None, used: self.now });
         Some(self.videos.len() - 1)
+    }
+
+    /// Whether one more decoder can be opened now, after those that nobody has needed for longest
+    /// made room. The clips that are `needed` keep theirs.
+    fn room_for_video(&mut self, needed: &[u32]) -> bool {
+        for i in 0..self.videos.len() {
+            self.opened(i);
+        }
+        let needed = |v: &Video| needed.contains(&v.clip);
+        let kept = |(i, v): (usize, &Video)| (i, v.used, needed(v) || v.loading());
+        while let Some(i) = spare(self.videos.iter().enumerate().map(kept), MAX_VIDEOS) {
+            self.drop_video(i);
+        }
+        let mut loading = self.videos.iter().filter(|v| v.loading());
+        loading.clone().count() < MAX_LOADING && (self.videos.len() < MAX_VIDEOS || loading.all(needed))
     }
 
     fn put_on_screen(&mut self, i: usize, image: Image) -> Result<()> {
@@ -432,32 +491,31 @@ impl Scene {
     }
 
     fn drop_videos(&mut self, unwanted: impl Fn(&Video) -> bool) {
-        let mut i = 0;
-        while i < self.videos.len() {
-            if unwanted(&self.videos[i]) {
-                let mut video = self.videos.swap_remove(i);
-                if let Some(shown) = video.shown.take() {
-                    self.give_back(shown);
-                }
-                self.compositor.delete(video.texture);
-            } else {
-                i += 1;
-            }
+        while let Some(i) = self.videos.iter().position(&unwanted) {
+            self.drop_video(i);
         }
+    }
+
+    fn drop_video(&mut self, i: usize) {
+        let mut video = self.videos.swap_remove(i);
+        if let Some(shown) = video.shown.take() {
+            self.give_back(shown);
+        }
+        self.compositor.delete(video.texture);
     }
 
     // --- Pictures and text ---
 
-    fn still(&mut self, p: &Project, subject: Subject) -> usize {
+    /// Finds a picture or begins to load it, if there is time to wait for room.
+    fn still(&mut self, p: &Project, subject: Subject, go_on: &dyn Fn() -> bool) -> Option<usize> {
         if let Some(i) = self.stills.iter().position(|s| s.subject == subject) {
             self.stills[i].used = self.now;
-            return i;
+            return Some(i);
         }
-        if self.stills.len() >= MAX_PICTURES {
-            if let Some(i) = stalest(self.stills.iter().map(|s| s.used), self.now) {
-                self.delete_still(&self.stills[i]);
-                self.stills.swap_remove(i);
-            }
+        // Text is drawn at once, so it only needs the room.
+        let loads = matches!(subject, Subject::Picture(_));
+        if !self.wait(go_on, |scene| scene.room_for_still() || !loads) {
+            return None;
         }
         let (host, canvas) = (self.host.clone(), p.composition.size());
         let texture = match &subject {
@@ -478,14 +536,40 @@ impl Scene {
             },
         };
         self.stills.push(Still { subject, texture, used: self.now });
-        self.stills.len() - 1
+        Some(self.stills.len() - 1)
     }
 
-    fn finished(&mut self, p: &Project, subject: Subject) -> Option<(glow::Texture, (u32, u32), f32)> {
-        let i = self.still(p, subject);
-        if let Texture::Loading(loading) = &self.stills[i].texture {
-            let pixels = loading.recv().unwrap_or_else(|_| Err(Error::new("loading broke off")));
-            self.stills[i].texture = self.upload(pixels, 1.0);
+    /// Whether one more picture can be loaded now, after those that nobody has needed for longest
+    /// made room.
+    fn room_for_still(&mut self) -> bool {
+        for i in 0..self.stills.len() {
+            self.read(i);
+        }
+        let kept = |(i, s): (usize, &Still)| (i, s.used, s.used == self.now || s.loading());
+        while let Some(i) = spare(self.stills.iter().enumerate().map(kept), MAX_PICTURES) {
+            let still = self.stills.swap_remove(i);
+            self.delete_still(&still);
+        }
+        self.stills.iter().filter(|s| s.loading()).count() < MAX_LOADING
+    }
+
+    /// Whether the picture that was to be read is there by now, or never will be.
+    fn read(&mut self, i: usize) -> bool {
+        let Texture::Loading(loading) = &self.stills[i].texture else { return true };
+        let Some(pixels) = arrived(loading) else { return false };
+        self.stills[i].texture = self.upload(pixels, 1.0);
+        true
+    }
+
+    fn finished(
+        &mut self,
+        p: &Project,
+        subject: Subject,
+        go_on: &dyn Fn() -> bool,
+    ) -> Option<(glow::Texture, (u32, u32), f32)> {
+        let i = self.still(p, subject, go_on)?;
+        if !self.wait(go_on, |scene| scene.read(i)) {
+            return None;
         }
         match self.stills[i].texture {
             Texture::Ready(texture, size, detail) => Some((texture, size, detail)),
@@ -536,6 +620,15 @@ fn text(style: TextStyle, canvas: (u32, u32), pose: &Pose, zoom: f32) -> Subject
     };
     let letters = pose.written.map(|part| (part * style.text.chars().count() as f32).round() as u32);
     Subject::Text(style, canvas, finer, letters)
+}
+
+/// What was loaded in the background, once it is there.
+fn arrived<T>(loading: &Loading<T>) -> Option<Result<T>> {
+    match loading.try_recv() {
+        Ok(result) => Some(result),
+        Err(TryRecvError::Empty) => None,
+        Err(TryRecvError::Disconnected) => Some(Err(Error::new("loading broke off"))),
+    }
 }
 
 fn in_background<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Loading<T> {

@@ -20,6 +20,7 @@ import app.salep.editor.core.TextStyle
 import app.salep.editor.media.NativeEngine
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.random.Random
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -84,6 +85,42 @@ class PreviewTest {
         main { engine.seek(70); engine.seek(20) }
         waitFor("the last seek wins") { picture.get()?.number() == 16 }
         assertEquals(20L, main { engine.frame })
+    }
+
+    /** Leads a finger through [places] faster than anything can be decoded, and then to [frame]. */
+    private fun scrub(places: List<Long>, frame: Long, number: Int) {
+        for (place in places) {
+            main { engine.seek(place) }
+            Thread.sleep(8)
+        }
+        main { engine.seek(frame) }
+        waitFor("frame $frame shows picture $number") { picture.get()?.number() == number }
+        // Nothing that was left on the way comes after it.
+        Thread.sleep(200)
+        assertEquals("frame $frame", number, picture.get()?.number())
+    }
+
+    @Test
+    fun aFastFingerEndsOnTheExactFrame() {
+        val p = project(320, 180, FrameRate(30, 1))
+        p.put("counter.mp4", 0)
+        show(p)
+        val finger = Random(1)
+        for (frame in listOf(88L, 3, 61, 47, 12)) {
+            scrub(List(40) { finger.nextLong(90) }, frame, (frame * 25 / 30).toInt())
+        }
+    }
+
+    /** There are more files than decoders, and it does not stay long enough to open any of them. */
+    @Test
+    fun aFastFingerCrossesManyFiles() {
+        val p = project(320, 180, FrameRate(25, 1))
+        repeat(8) { p.put("counter.mp4", 80L * it, copy = "counter$it.mp4") }
+        show(p)
+        val finger = Random(2)
+        for ((file, number) in listOf(7 to 40, 0 to 12, 3 to 74, 4 to 0)) {
+            scrub(List(40) { 80 * finger.nextLong(8) + finger.nextLong(75) }, 80L * file + number, number)
+        }
     }
 
     @Test
