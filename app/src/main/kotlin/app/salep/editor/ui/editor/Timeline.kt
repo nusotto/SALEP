@@ -158,7 +158,8 @@ fun Timeline(vm: EditorViewModel, view: ProjectView, modifier: Modifier = Modifi
                 Column(Modifier.width(HeaderWidth)) {
                     rows.forEachIndexed { row, track ->
                         key(track.id) {
-                            TrackHeader(vm, track, track.main && view.magnet, row, rows.size, remember(timeline, row) { rowShift(timeline, row) })
+                            val shift = remember(timeline, row) { Modifier.rowShift(timeline, row) }
+                            TrackHeader(vm, track, track.main && view.magnet, row, rows.size, shift)
                         }
                     }
                 }
@@ -170,7 +171,10 @@ fun Timeline(vm: EditorViewModel, view: ProjectView, modifier: Modifier = Modifi
                         }.clipToBounds(),
                     ) {
                         rows.forEachIndexed { row, track ->
-                            key(track.id) { Lane(vm, view.rate, view.assets, track, goTo, remember(timeline, row) { rowShift(timeline, row) }) }
+                            key(track.id) {
+                                val shift = remember(timeline, row) { Modifier.rowShift(timeline, row) }
+                                Lane(vm, view.rate, view.assets, track, goTo, shift)
+                            }
                         }
                     }
                     LandingGhost(timeline, view, rows)
@@ -222,7 +226,7 @@ private fun RulerSwitch(icon: ImageVector, description: Int, on: Boolean, modifi
  * While a header is dragged, its row follows the finger and the rows it passes make room. To be
  * remembered: a new one looks like a change to whoever gets it.
  */
-private fun rowShift(timeline: TimelineState, row: Int) = Modifier.graphicsLayer {
+private fun Modifier.rowShift(timeline: TimelineState, row: Int) = graphicsLayer {
     val drag = timeline.trackDrag ?: return@graphicsLayer
     val height = TrackHeight.toPx()
     translationY = when (row) {
