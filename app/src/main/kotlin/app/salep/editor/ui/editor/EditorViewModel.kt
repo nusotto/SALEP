@@ -2,6 +2,7 @@ package app.salep.editor.ui.editor
 
 import android.graphics.Bitmap
 import android.net.Uri
+import android.util.LruCache
 import android.view.Surface
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Stable
@@ -587,13 +588,21 @@ class EditorViewModel(
     var holds by mutableStateOf(emptySet<Hold>())
         private set
 
+    private val textSizes = LruCache<Triple<TextStyle, Int, Int>, Pair<Int, Int>>(TEXTS)
+
+    /** How much of the canvas a title takes. It is asked for with every step, and setting text takes a while. */
+    internal fun textSize(style: TextStyle): Pair<Int, Int>? {
+        val key = Triple(style, view.width, view.height)
+        return textSizes.get(key) ?: measureText(style, view.width, view.height)?.also { textSizes.put(key, it) }
+    }
+
     /** What [clip] covers of the canvas at the playhead, or null if it is not to be seen there. */
     fun boxOf(clip: ClipView): CanvasBox? {
         // Read for whoever shows this: a key that only gets another place leaves the view as it was.
         changes
         val at = timeline.originSample
         if (view.trackOf(clip.id)?.visible != true || at !in clip.startSample until clip.endSample) return null
-        val (width, height) = clip.style?.let { measureText(it, view.width, view.height) } ?: (0 to 0)
+        val (width, height) = clip.style?.let(::textSize) ?: (0 to 0)
         return session.outline(clip.id, at, width, height)
     }
 
@@ -756,6 +765,9 @@ class EditorViewModel(
         const val NONE = -1
         private const val SAVE_DELAY_MS = 500L
         private const val STILL_HEIGHT = 720
+
+        /** So many titles are measured once and for all. */
+        private const val TEXTS = 64
 
         /** In thousandths of the canvas height. */
         private const val STICKER_SIZE = 250

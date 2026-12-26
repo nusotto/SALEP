@@ -115,10 +115,9 @@ private fun FineSlider(
 /** Puts a key at the playhead or takes it away, and goes from one to the next. */
 @Composable
 private fun Keys(vm: EditorViewModel, clip: ClipView) {
-    val here = vm.timeline.originSample
-    val before = clip.keys.lastOrNull { it < here && it >= clip.startSample }
-    val after = clip.keys.firstOrNull { it > here && it < clip.endSample }
-    val on = vm.isOnKey(clip)
+    val before by remember(vm, clip) { derivedStateOf { clip.keys.lastOrNull { it < vm.timeline.originSample && it >= clip.startSample } } }
+    val after by remember(vm, clip) { derivedStateOf { clip.keys.firstOrNull { it > vm.timeline.originSample && it < clip.endSample } } }
+    val on by remember(vm, clip) { derivedStateOf { vm.isOnKey(clip) } }
     IconButton({ before?.let(vm::seekTo) }, enabled = before != null) { Icon(Icons.Back, stringResource(R.string.key_before)) }
     IconButton(vm::toggleKey) { Icon(if (on) Icons.KeyOn else Icons.Key, stringResource(if (on) R.string.key_drop else R.string.key_put)) }
     IconButton({ after?.let(vm::seekTo) }, enabled = after != null) { Icon(Icons.Forward, stringResource(R.string.key_after)) }

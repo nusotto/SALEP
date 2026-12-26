@@ -44,6 +44,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import app.salep.editor.R
+import app.salep.editor.core.FrameRate
 import app.salep.editor.core.ProjectView
 import app.salep.editor.ui.theme.Palette
 import app.salep.editor.ui.theme.Timecode
@@ -67,7 +68,7 @@ fun PlayheadTime(vm: EditorViewModel, view: ProjectView, modifier: Modifier = Mo
         if (vm.typingTime) {
             TimeField(vm, view, box.border(1.dp, Palette.Ink, shape).then(room))
         } else {
-            Text(view.rate.timecode(vm.playhead), box.then(room), style = Timecode, softWrap = false)
+            Now(vm, view.rate, box.then(room))
         }
         Text(
             view.rate.timecode(view.durationFrames), Modifier.padding(start = 10.dp),
@@ -75,6 +76,11 @@ fun PlayheadTime(vm: EditorViewModel, view: ProjectView, modifier: Modifier = Mo
         )
     }
 }
+
+/** The time by itself, for nothing around it changes with every frame. */
+@Composable
+private fun Now(vm: EditorViewModel, rate: FrameRate, modifier: Modifier) =
+    Text(rate.timecode(vm.playhead), modifier, style = Timecode, softWrap = false)
 
 @Composable
 private fun TimeField(vm: EditorViewModel, view: ProjectView, modifier: Modifier) {
